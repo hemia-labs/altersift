@@ -1,0 +1,74 @@
+# Compatibility matrix
+
+F1.1 covers the CLI workspace. F0.8 covers the separate parser probe.
+Repeat the build and runtime checks with the actual release artifacts before
+publishing a supported platform list.
+
+## Rust
+
+Each crate inherits `rust-version = "1.88"` from the [workspace](../Cargo.toml).
+Run `./scripts/ci.sh` to test the committed [lockfile](../Cargo.lock) with
+both [Rust 1.96.1](../rust-toolchain.toml) and the minimum **1.88.0**.
+The pinned compiler handles formatting, Clippy and the final build.
+
+To test the parser probe separately, install its
+[native build prerequisites](../README.md#development) and run the following.
+
+```sh
+rustup toolchain install 1.88.0 --profile minimal
+./scripts/check-pg-query.sh --msrv
+```
+
+The probe declares `rust-version = "1.88"` and resolves dependencies once.
+Both compilers run the same SQL assertions with `--locked`. The temporary
+lockfile is removed on exit, so a later run can resolve newer dependencies.
+The F0.7 and F0.8 resolutions had SHA-256
+`728b34f2c3ee4b525d60c628af06976c076b23d9d1c00fca50f17948ea5cac1a`.
+
+Rust 1.87.0 rejected that lockfile on macOS before the probe declared a
+minimum. The build dependency chain is `pg_query → bindgen → which → home`.
+[`home` 0.5.12 requires Rust 1.88](https://docs.rs/crate/home/0.5.12/source/Cargo.toml).
+
+## Build and runtime targets
+
+| Target | Build baseline for the probe | Runtime check |
+| --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | Debian 12.11, glibc 2.36, GCC 12.2, libclang 14 and protoc 3.21.12 | Debian 12 slim, x86_64, glibc 2.36 |
+| `aarch64-apple-darwin` | macOS 26.7.3, Xcode 26.6, Apple Clang 21 and SDK 26.5 | macOS 26.7.3, Apple silicon, empty environment with tools off PATH |
+
+The Linux parser probe used QEMU on arm64. macOS ran natively on the build host.
+The [CI runners](../.github/workflows/ci.yml) test the workspace on Ubuntu
+24.04 x86_64 and macOS 15 arm64. A runner version alone does not establish
+the oldest OS that can run a release.
+
+The current CLI uses Git for `diff` and `check`. No command starts a database.
+The planned SQL comparisons will also require Docker and the image below.
+Before release, test a clean installation and verify that `init` and `lint`
+can run without Rust, a C toolchain or Docker.
+
+## PostgreSQL 17
+
+The [official PostgreSQL image](https://hub.docker.com/_/postgres) for this
+matrix is `postgres:17.12-bookworm`. Pin the multi-platform index below.
+The Docker engine selects the Linux image for its CPU.
+
+| CLI host | Docker platform | Manifest digest |
+| --- | --- | --- |
+| Linux x86_64 | `linux/amd64` | `sha256:c971265bf9c7e0a53d124a8d1d08ec8ced4d51476eba8ae119301a925f8b83f5` |
+| macOS arm64 | `linux/arm64/v8` | `sha256:b8c48310284a3933076303c9dec9aaab124e08ffd58d974a6241487a8860f23f` |
+
+Inspect the index and check the executable on the local Docker platform.
+This bypasses the image entrypoint and exits without starting a database.
+
+```sh
+image=postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+docker buildx imagetools inspect "$image"
+docker run --rm --network none --read-only --user postgres --cap-drop ALL \
+  --security-opt no-new-privileges --entrypoint postgres "$image" --version
+```
+
+Both executables reported PostgreSQL 17.12. The parser in `pg_query` 6.1.1
+reported grammar 17.4 (`170004`). Check the same SQL corpus against both in
+F3–F4 before claiming SQL compatibility or updating either pin. Record the
+live server version and digest in the CLI sandbox. Treat a grammar mismatch
+as incomplete coverage.
