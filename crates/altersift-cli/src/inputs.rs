@@ -7,6 +7,7 @@ use altersift_core::Revision;
 
 use crate::config::{self, Config, invalid};
 use crate::git::Snapshot;
+use crate::migrations::{self, Migration};
 
 const MAX_FIXTURE_BYTES: usize = 1024 * 1024;
 
@@ -20,6 +21,8 @@ pub struct Inputs<'a> {
     pub head: Snapshot<'a>,
     pub config: Config,
     pub fixture: Vec<u8>,
+    pub base_migrations: Vec<Migration>,
+    pub head_migrations: Vec<Migration>,
 }
 
 impl<'a> Inputs<'a> {
@@ -27,11 +30,18 @@ impl<'a> Inputs<'a> {
         let base = Snapshot::load(root, Revision::Base, base)?;
         let head = Snapshot::load(root, Revision::Head, head)?;
         let (config, fixture) = trusted_inputs(&base)?;
+        let directory = config.migration_directory();
+        let base_migrations = migrations::load(&base, &directory)
+            .map_err(|e| invalid(format!("--base migrations.directory: {e}")))?;
+        let head_migrations = migrations::load(&head, &directory)
+            .map_err(|e| invalid(format!("--head migrations.directory: {e}")))?;
         let inputs = Self {
             base,
             head,
             config,
             fixture,
+            base_migrations,
+            head_migrations,
         };
         if let Mode::Check = mode {
             inputs.require_contracts()?;

@@ -68,17 +68,30 @@ impl<'a> Snapshot<'a> {
         Ok(())
     }
 
-    /// Only direct, regular files count towards a service's contracts.
-    pub fn file_names(&self, directory: &Path) -> impl Iterator<Item = &[u8]> {
+    fn entries_under(&self, directory: &Path) -> impl Iterator<Item = (&[u8], &Entry)> {
         let mut prefix = directory.as_os_str().as_encoded_bytes().to_vec();
         prefix.push(b'/');
         let len = prefix.len();
         self.files
             .range(prefix.clone()..)
             .take_while(move |(path, _)| path.starts_with(&prefix))
-            .filter_map(move |(path, entry)| {
-                let name = &path[len..];
-                (matches!(entry, Entry::File(_)) && !name.contains(&b'/')).then_some(name)
+            .map(move |(path, entry)| (&path[len..], entry))
+    }
+
+    /// Only direct, regular files count towards a service's contracts.
+    pub fn file_names(&self, directory: &Path) -> impl Iterator<Item = &[u8]> {
+        self.entries_under(directory).filter_map(|(name, entry)| {
+            (matches!(entry, Entry::File(_)) && !name.contains(&b'/')).then_some(name)
+        })
+    }
+
+    /// A history must not silently omit a linked file or a whole linked subtree.
+    pub fn files_under(&self, directory: &Path) -> impl Iterator<Item = io::Result<&[u8]>> {
+        self.entries_under(directory)
+            .map(|(path, entry)| match entry {
+                Entry::File(_) => Ok(path),
+                Entry::Symlink => Err(io::Error::other("symbolic links are not allowed")),
+                Entry::Submodule => Err(io::Error::other("submodules are not allowed")),
             })
     }
 
@@ -101,7 +114,9 @@ impl<'a> Snapshot<'a> {
             .and_then(|s| s.trim_end().parse::<usize>().ok())
             .ok_or_else(invalid_output)?;
         if size > limit {
-            return Err(io::Error::other("Git blob exceeds the file size limit"));
+            return Err(io::Error::other(format!(
+                "Git blob exceeds the file size limit of {limit} bytes"
+            )));
         }
         let bytes = git(self.root, &["cat-file", "blob", id], "cannot read Git blob")?;
         if bytes.len() != size {

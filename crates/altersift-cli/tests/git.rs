@@ -194,6 +194,78 @@ fn committed_fixture_links_are_rejected_even_if_the_worktree_is_safe() {
 }
 
 #[test]
+fn migration_limits_and_names_use_the_committed_base_directory() {
+    let repo = Repo::billing();
+    let dir = repo.0.join("db/migrations");
+    let file = dir.join("2_limit.up.sql");
+    repo.commit("base");
+    fs::write(&file, vec![b' '; 1024 * 1024]).unwrap();
+    repo.commit("at the limit");
+    fs::write(&file, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    repo.commit("over the limit");
+    fs::rename(&file, dir.join("private_value.up.sql")).unwrap();
+    let yaml = repo.0.join("altersift.yml");
+    let changed = fs::read_to_string(&yaml)
+        .unwrap()
+        .replace("db/migrations", "other");
+    fs::write(yaml, changed).unwrap();
+    repo.commit("ambiguous version and redirected candidate");
+
+    for command in ["diff", "check"] {
+        let valid = compare(&repo, &[command, "--base", "HEAD~3", "--head", "HEAD~2"]);
+        assert!(
+            valid.contains("Up migrations: --base 1 --head 2"),
+            "{valid}"
+        );
+        assert!(valid.contains("not implemented"));
+        for (base, head, side, reason) in [
+            ("HEAD~3", "HEAD~1", "--head", "1048576 bytes"),
+            ("HEAD~1", "HEAD~3", "--base", "1048576 bytes"),
+            ("HEAD~3", "HEAD", "--head", "numeric version"),
+        ] {
+            let error = compare(&repo, &[command, "--base", base, "--head", head]);
+            assert!(
+                error.contains(&format!("{side} migrations.directory")),
+                "{error}"
+            );
+            assert!(error.contains(reason), "{error}");
+            assert!(!error.contains("private_value") && !error.contains("not implemented"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn migration_links_cannot_disappear_from_either_history() {
+    use std::os::unix::fs::symlink;
+
+    let repo = Repo::billing();
+    let dir = repo.0.join("db/migrations");
+    repo.commit("base");
+    symlink("0001_invoices.up.sql", dir.join("2_link.up.sql")).unwrap();
+    repo.commit("linked migration");
+    fs::rename(&dir, repo.0.join("db/real")).unwrap();
+    symlink("real", &dir).unwrap();
+    repo.commit("linked directory");
+    for (base, head, side, reason) in [
+        ("HEAD~2", "HEAD~1", "--head", "symbolic links"),
+        ("HEAD~1", "HEAD~2", "--base", "symbolic links"),
+        ("HEAD~2", "HEAD", "--head", "expected a directory"),
+        ("HEAD", "HEAD~2", "--base", "expected a directory"),
+    ] {
+        let error = compare(&repo, &["check", "--base", base, "--head", head]);
+        assert!(
+            error.contains(&format!("{side} migrations.directory")),
+            "{error}"
+        );
+        assert!(
+            error.contains(reason) && !error.contains("not implemented"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn missing_and_non_commit_revisions_identify_the_failed_argument() {
     let repo = Repo::new();
     // Git treats everything after ':' as a literal path, including a peel suffix.

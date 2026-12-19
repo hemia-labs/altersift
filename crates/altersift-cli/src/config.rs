@@ -243,6 +243,10 @@ impl Config {
         project_path(&self.fixtures.file)
     }
 
+    pub fn migration_directory(&self) -> PathBuf {
+        project_path(&self.migrations.directory)
+    }
+
     pub fn failure_threshold(&self) -> Severity {
         match self.policy.fail_on.as_str() {
             "warning" => Severity::Warning,

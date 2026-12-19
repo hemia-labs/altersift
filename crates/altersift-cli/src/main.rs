@@ -2,6 +2,7 @@ mod config;
 mod git;
 mod init;
 mod inputs;
+mod migrations;
 
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
@@ -117,6 +118,11 @@ fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
         "Loaded --base policy (threshold {:?}) and fixture ({} bytes).",
         inputs.config.failure_threshold(),
         inputs.fixture.len()
+    );
+    eprintln!(
+        "Up migrations: --base {} --head {}",
+        inputs.base_migrations.len(),
+        inputs.head_migrations.len()
     );
     pending(name)
 }
