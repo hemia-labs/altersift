@@ -287,3 +287,41 @@ fn timeout(value: &str) -> Option<Duration> {
     let millis = digits.parse::<u64>().ok()?.checked_mul(factor)?;
     (millis > 0).then(|| Duration::from_millis(millis))
 }
+
+#[test]
+fn billing_example_supplies_the_configured_inputs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/billing");
+    let yaml = std::fs::read_to_string(root.join("altersift.yml")).unwrap();
+    assert_eq!(yaml, include_str!("altersift.example.yml"));
+    let config = parse(&yaml).unwrap();
+
+    // Unlike a project just created by init, the example must ship its SQL.
+    let read_sql = |path: PathBuf| {
+        let sql =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(!sql.trim().is_empty(), "empty file: {}", path.display());
+        sql
+    };
+    read_sql(
+        root.join(config.migrations.directory)
+            .join("0001_invoices.up.sql"),
+    );
+    read_sql(root.join(config.fixtures.file));
+    assert_eq!(config.contracts.required_services, ["billing", "reporting"]);
+    let queries = root.join(config.contracts.directory);
+    for contract in ["billing/get_customer.sql", "reporting/get_total.sql"] {
+        assert!(
+            read_sql(queries.join(contract)).contains("$1"),
+            "{contract}"
+        );
+    }
+
+    assert_eq!(config.checks.len(), 2);
+    for check in config.checks {
+        match check.id.as_str() {
+            "invoice_count" => assert!(check.expect == Scalar::Text("unchanged".into())),
+            "no_negative_totals" => assert!(check.expect == Scalar::Integer(0)),
+            id => panic!("unexpected billing check: {id}"),
+        }
+    }
+}
