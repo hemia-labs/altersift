@@ -37,8 +37,12 @@ fn candidate_cannot_weaken_the_deployed_checks() {
     fs::write(&config, "uncommitted: invalid").unwrap();
     fs::remove_file(&fixture).unwrap();
 
-    let inputs = Inputs::load(&repo.0, "HEAD~1", "HEAD", Mode::Check).unwrap();
-    assert_eq!(inputs.fixture, original);
+    let inputs = Inputs::load(&repo.0, "HEAD~1", "HEAD").unwrap();
+    let evidence = inputs.evidence(Mode::Check).unwrap();
+    assert_eq!(evidence.fixture, original);
+    let contracts = evidence.contracts.unwrap();
+    assert_eq!(contracts.base.len(), 2);
+    assert!(contracts.head.is_empty());
     let config = inputs.config;
     assert_eq!(config.policy.overrides["Q002"], "warning");
     assert_eq!(config.contracts.required_services, ["billing", "reporting"]);
@@ -71,7 +75,8 @@ fn candidate_cannot_weaken_the_deployed_checks() {
         }],
     };
     assert_eq!(result.status(config.failure_threshold()), RunStatus::Fail);
-    let reversed = Inputs::load(&repo.0, "HEAD", "HEAD~1", Mode::Check).unwrap();
+    let reversed = Inputs::load(&repo.0, "HEAD", "HEAD~1").unwrap();
+    reversed.evidence(Mode::Check).unwrap();
     assert_eq!(
         result.status(reversed.config.failure_threshold()),
         RunStatus::Pass

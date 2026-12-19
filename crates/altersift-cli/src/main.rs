@@ -1,4 +1,5 @@
 mod config;
+mod contracts;
 mod git;
 mod init;
 mod inputs;
@@ -11,7 +12,8 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use altersift_core::RunStatus;
+use altersift_core::{Coverage, Revision, RunResult, RunStatus};
+use altersift_rules::history;
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use inputs::{Inputs, Mode};
 
@@ -22,7 +24,7 @@ use inputs::{Inputs, Mode};
     arg_required_else_help = true,
     args_conflicts_with_subcommands = true,
     override_usage = "altersift <COMMAND> [ARGS]...\n       altersift --help\n       altersift --version",
-    after_help = "Use 'altersift init' to create or validate altersift.yml. Pending commands exit with code 2."
+    after_help = "History violations exit with code 1. Incomplete checks exit with code 2."
 )]
 struct Cli {
     /// Print version
@@ -44,9 +46,9 @@ enum Command {
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
     },
-    /// Compare migration history and schemas at two Git revisions (pending)
+    /// Validate migration history at two Git revisions (schema comparison pending)
     Diff(Comparison),
-    /// Check migrations, application queries and data invariants (pending)
+    /// Validate history and collect query contracts (SQL checks pending)
     Check {
         #[command(flatten)]
         comparison: Comparison,
@@ -103,7 +105,7 @@ fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
         Mode::Diff => "diff",
         Mode::Check => "check",
     };
-    let inputs = match Inputs::load(Path::new("."), &comparison.base, &comparison.head, mode) {
+    let inputs = match Inputs::load(Path::new("."), &comparison.base, &comparison.head) {
         Ok(inputs) => inputs,
         Err(error) => {
             eprintln!("error: altersift {name}: {error}");
@@ -115,20 +117,60 @@ fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
         inputs.base.commit, inputs.head.commit
     );
     eprintln!(
-        "Loaded --base policy (threshold {:?}) and fixture ({} bytes).",
-        inputs.config.failure_threshold(),
-        inputs.fixture.len()
-    );
-    eprintln!(
         "Up migrations: --base {} --head {}",
         inputs.base_migrations.len(),
         inputs.head_migrations.len()
     );
-    pending(name)
+    let findings = match history::delta(&inputs.base_migrations, &inputs.head_migrations) {
+        Ok(delta) => {
+            eprintln!("New up migrations: {}", delta.len());
+            for migration in delta {
+                eprintln!("New migration version: {}", migration.version);
+            }
+            Vec::new()
+        }
+        Err(findings) => findings,
+    };
+    for finding in &findings {
+        let side = match finding.primary.revision {
+            Revision::Base => "--base",
+            Revision::Head => "--head",
+        };
+        eprintln!(
+            "error: {} ({side}): {} {}",
+            finding.code, finding.message, finding.advice
+        );
+    }
+    let threshold = inputs.config.failure_threshold();
+    let coverage = match inputs.evidence(mode) {
+        Ok(evidence) => {
+            eprintln!(
+                "Loaded --base policy (threshold {threshold:?}) and fixture ({} bytes).",
+                evidence.fixture.len()
+            );
+            if let Some(contracts) = evidence.contracts {
+                eprintln!(
+                    "Query contracts: --base {} --head {}",
+                    contracts.base.len(),
+                    contracts.head.len()
+                );
+            }
+            Coverage::Complete
+        }
+        Err(error) => {
+            eprintln!("error: altersift {name}: {error}");
+            Coverage::Incomplete
+        }
+    };
+    let result = RunResult { coverage, findings };
+    match result.status(threshold) {
+        RunStatus::Pass => pending(name),
+        blocked => blocked,
+    }
 }
 
 fn pending(name: &str) -> RunStatus {
-    eprintln!("error: 'altersift {name}' is not implemented yet.");
+    eprintln!("error: 'altersift {name}' is not implemented in full. SQL checks are pending.");
     RunStatus::Incomplete
 }
 

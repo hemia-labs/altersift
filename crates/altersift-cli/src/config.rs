@@ -231,8 +231,12 @@ impl Config {
             )
     }
 
+    pub fn contract_directory(&self) -> PathBuf {
+        project_path(&self.contracts.directory)
+    }
+
     pub fn service_directories(&self) -> impl Iterator<Item = PathBuf> {
-        let root = project_path(&self.contracts.directory);
+        let root = self.contract_directory();
         self.contracts
             .required_services
             .iter()

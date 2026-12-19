@@ -5,10 +5,19 @@ use std::process::Command;
 use support::Repo;
 
 fn compare(repo: &Repo, args: &[&str]) -> String {
-    compare_with_path(repo, args, std::env::var_os("PATH").unwrap())
+    compare_with_status(repo, args, 2)
 }
 
-fn compare_with_path(repo: &Repo, args: &[&str], path: impl AsRef<std::ffi::OsStr>) -> String {
+fn compare_with_status(repo: &Repo, args: &[&str], status: i32) -> String {
+    compare_with_path(repo, args, std::env::var_os("PATH").unwrap(), status)
+}
+
+fn compare_with_path(
+    repo: &Repo,
+    args: &[&str],
+    path: impl AsRef<std::ffi::OsStr>,
+    status: i32,
+) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_altersift"))
         .current_dir(&repo.0)
         .env_clear()
@@ -16,7 +25,7 @@ fn compare_with_path(repo: &Repo, args: &[&str], path: impl AsRef<std::ffi::OsSt
         .args(args)
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+    assert_eq!(output.status.code(), Some(status), "{args:?}: {output:?}");
     assert!(output.stdout.is_empty());
     String::from_utf8(output.stderr).unwrap()
 }
@@ -24,7 +33,7 @@ fn compare_with_path(repo: &Repo, args: &[&str], path: impl AsRef<std::ffi::OsSt
 #[test]
 fn unavailable_git_is_not_reported_as_a_missing_revision() {
     let repo = Repo::new();
-    let error = compare_with_path(&repo, &["check", "--base", "v1", "--head", "HEAD"], "");
+    let error = compare_with_path(&repo, &["check", "--base", "v1", "--head", "HEAD"], "", 2);
     assert!(error.contains("cannot run Git"), "{error}");
     assert!(!error.contains("cannot resolve"));
 }
@@ -324,4 +333,142 @@ fn a_shallow_clone_stays_shallow_when_the_deployed_commit_is_missing() {
     );
     assert_eq!(shallow.git(&["rev-list", "--count", "HEAD"]), "1");
     assert!(!shallow.0.join(".git/FETCH_HEAD").exists());
+}
+
+#[test]
+fn history_blocks_edits_renames_and_removals_in_both_modes() {
+    let repo = Repo::billing();
+    let dir = repo.0.join("db/migrations");
+    let file = dir.join("0001_invoices.up.sql");
+    let original = fs::read(&file).unwrap();
+    repo.commit("deployed");
+    fs::write(&file, "private_value").unwrap();
+    repo.commit("modified");
+    fs::write(&file, original).unwrap();
+    let renamed = dir.join("1_private_value.up.sql");
+    fs::rename(&file, &renamed).unwrap();
+    repo.commit("renamed");
+    fs::remove_file(renamed).unwrap();
+    repo.commit("removed");
+
+    for command in ["diff", "check"] {
+        for (head, reason) in [
+            ("HEAD~2", "modified"),
+            ("HEAD~1", "renamed"),
+            ("HEAD", "removed"),
+        ] {
+            let error =
+                compare_with_status(&repo, &[command, "--base", "HEAD~3", "--head", head], 1);
+            assert!(error.contains("H001") && error.contains(reason), "{error}");
+            assert!(error.contains("corrective migration"));
+            assert!(!error.contains("H002") && !error.contains("New up migrations"));
+            assert!(!error.contains("not implemented") && !error.contains("private_value"));
+        }
+    }
+}
+
+#[test]
+fn history_distinguishes_insertions_and_duplicates_from_a_valid_suffix() {
+    let repo = Repo::billing();
+    let dir = repo.0.join("db/migrations");
+    repo.commit("base");
+    fs::write(dir.join("10_later.up.sql"), "synthetic").unwrap();
+    repo.commit("append");
+    fs::write(dir.join("2_inserted.up.sql"), "synthetic").unwrap();
+    repo.commit("interleave");
+    fs::write(dir.join("0002_extra.up.sql"), "synthetic").unwrap();
+    repo.commit("repeat");
+
+    for command in ["diff", "check"] {
+        let valid = compare(&repo, &[command, "--base", "HEAD~3", "--head", "HEAD~2"]);
+        assert!(
+            valid.contains("New up migrations: 1\nNew migration version: 10\n"),
+            "{valid}"
+        );
+        assert!(valid.contains("not implemented") && !valid.contains("H00"));
+        for (base, head, side, cause) in [
+            ("HEAD~2", "HEAD~1", "--head", "inserted"),
+            ("HEAD~1", "HEAD", "--head", "repeated"),
+            ("HEAD", "HEAD~1", "--base", "repeated"),
+        ] {
+            let error = compare_with_status(&repo, &[command, "--base", base, "--head", head], 1);
+            assert!(
+                error.contains(&format!("H002 ({side})")) && error.contains(cause),
+                "{error}"
+            );
+            assert!(!error.contains("H001") && !error.contains("not implemented"));
+        }
+    }
+}
+
+#[test]
+fn history_findings_survive_incomplete_contract_coverage() {
+    let repo = Repo::billing();
+    fs::remove_dir_all(repo.0.join("db/queries/reporting")).unwrap();
+    repo.commit("missing required service");
+    fs::write(
+        repo.0.join("db/migrations/0001_invoices.up.sql"),
+        "private_value",
+    )
+    .unwrap();
+    fs::write(repo.0.join("db/migrations/0_early.up.sql"), "private_value").unwrap();
+    repo.commit("rewrite and insert");
+    let check = compare(&repo, &["check", "--base", "HEAD~1", "--head", "HEAD"]);
+    assert!(
+        check.contains("--base contracts.required_services[1]"),
+        "{check}"
+    );
+    assert!(check.contains("H001") && check.contains("H002"));
+    assert!(!check.contains("private_value") && !check.contains("not implemented"));
+    let diff = compare_with_status(&repo, &["diff", "--base", "HEAD~1", "--head", "HEAD"], 1);
+    assert!(diff.contains("H001") && diff.contains("H002"));
+    assert!(!diff.contains("contracts"));
+}
+
+#[test]
+fn check_keeps_base_contracts_without_new_migrations_and_limits_each_git_blob() {
+    let repo = Repo::billing();
+    let file = repo.0.join("db/queries/billing/get_customer.sql");
+    fs::write(&file, vec![b' '; 1024 * 1024]).unwrap();
+    repo.commit("at the limit");
+    fs::write(&file, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    repo.commit("over the limit");
+    fs::remove_dir_all(repo.0.join("db/queries")).unwrap();
+    repo.commit("delete all queries");
+
+    let valid = compare(&repo, &["check", "--base", "HEAD~2", "--head", "HEAD"]);
+    assert!(valid.contains("New up migrations: 0"), "{valid}");
+    assert!(valid.contains("Query contracts: --base 2 --head 0"));
+    assert!(valid.contains("not implemented") && !valid.contains("SELECT"));
+    for (base, head, side) in [("HEAD~2", "HEAD~1", "--head"), ("HEAD~1", "HEAD", "--base")] {
+        let error = compare(&repo, &["check", "--base", base, "--head", head]);
+        assert!(
+            error.contains(&format!("{side} contracts.directory")),
+            "{error}"
+        );
+        assert!(error.contains("1048576 bytes") && !error.contains("not implemented"));
+        let diff = compare(&repo, &["diff", "--base", base, "--head", head]);
+        assert!(diff.contains("not implemented") && !diff.contains("contracts"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn check_rejects_contract_links_in_either_commit_even_with_a_regular_query() {
+    use std::os::unix::fs::symlink;
+
+    let repo = Repo::billing();
+    repo.commit("regular queries");
+    let link = repo.0.join("db/queries/billing/extra.sql");
+    symlink("get_customer.sql", &link).unwrap();
+    repo.commit("add a linked contract");
+    fs::remove_file(link).unwrap();
+    for (base, head, side) in [("HEAD~1", "HEAD", "--head"), ("HEAD", "HEAD~1", "--base")] {
+        let error = compare(&repo, &["check", "--base", base, "--head", head]);
+        assert!(
+            error.contains(&format!("{side} contracts.directory")),
+            "{error}"
+        );
+        assert!(error.contains("symbolic links") && !error.contains("not implemented"));
+    }
 }

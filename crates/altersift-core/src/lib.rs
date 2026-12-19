@@ -1,5 +1,15 @@
 //! Domain types shared by the AlterSift adapters.
 
+use std::path::PathBuf;
+
+/// An up migration identified by its numeric version, project path and original bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Migration {
+    pub version: u64,
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+}
+
 /// A result column as seen by the consumer, including its alias and type modifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {

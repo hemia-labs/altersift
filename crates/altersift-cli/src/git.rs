@@ -78,14 +78,7 @@ impl<'a> Snapshot<'a> {
             .map(move |(path, entry)| (&path[len..], entry))
     }
 
-    /// Only direct, regular files count towards a service's contracts.
-    pub fn file_names(&self, directory: &Path) -> impl Iterator<Item = &[u8]> {
-        self.entries_under(directory).filter_map(|(name, entry)| {
-            (matches!(entry, Entry::File(_)) && !name.contains(&b'/')).then_some(name)
-        })
-    }
-
-    /// A history must not silently omit a linked file or a whole linked subtree.
+    /// Inventories must not silently omit a linked file or a whole linked subtree.
     pub fn files_under(&self, directory: &Path) -> impl Iterator<Item = io::Result<&[u8]>> {
         self.entries_under(directory)
             .map(|(path, entry)| match entry {

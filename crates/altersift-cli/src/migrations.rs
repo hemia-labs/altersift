@@ -1,21 +1,15 @@
 //! Ordered migration inventories from pinned Git trees.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use altersift_core::Migration;
 use sha2::{Digest, Sha256};
 
 use crate::config::invalid;
 use crate::git::Snapshot;
 
 const MAX_MIGRATION_BYTES: usize = 1024 * 1024;
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Migration {
-    pub version: u64,
-    pub path: PathBuf,
-    pub sha256: [u8; 32],
-}
 
 pub fn load(snapshot: &Snapshot<'_>, directory: &Path) -> io::Result<Vec<Migration>> {
     snapshot.check_directory(directory)?;
@@ -67,7 +61,7 @@ fn parse_version(name: &str) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inputs::{Inputs, Mode};
+    use crate::inputs::Inputs;
     use crate::support::Repo;
     use std::fmt::Write;
     use std::fs;
@@ -106,7 +100,7 @@ mod tests {
         repo.commit("change encoding and add another numeric 2");
         fs::write(&file, b"uncommitted").unwrap();
 
-        let inputs = Inputs::load(&repo.0, "HEAD~1", "HEAD", Mode::Check).unwrap();
+        let inputs = Inputs::load(&repo.0, "HEAD~1", "HEAD").unwrap();
         let base = inputs.base_migrations;
         let head = inputs.head_migrations;
         assert_eq!(
