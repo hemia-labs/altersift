@@ -56,7 +56,6 @@ fn pending_commands_report_incomplete_without_writing_files() {
     let dir = std::env::temp_dir().join(format!("altersift-cli-{}", process::id()));
     fs::create_dir(&dir).unwrap();
     let cases: &[&[&str]] = &[
-        &["init"],
         &["lint", "one.sql"],
         &["lint", "one.sql", "two.sql"],
         &[

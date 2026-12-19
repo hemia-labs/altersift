@@ -1,0 +1,289 @@
+use std::collections::{BTreeMap, HashSet};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Deserializer};
+use serde_saphyr::{Error, MergeKeyPolicy};
+
+pub const MAX_BYTES: usize = 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    version: Scalar,
+    postgres: Postgres,
+    migrations: Migrations,
+    fixtures: Fixtures,
+    contracts: Contracts,
+    #[serde(deserialize_with = "non_null")]
+    checks: Vec<Check>,
+    policy: Policy,
+    limits: Limits,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Postgres {
+    major: Scalar,
+    search_path: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Migrations {
+    directory: String,
+    transaction: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixtures {
+    file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Contracts {
+    directory: String,
+    #[serde(deserialize_with = "non_null")]
+    required_services: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Check {
+    id: String,
+    sql: String,
+    expect: Scalar,
+}
+
+// Preserve the YAML type. Deserializing directly as an integer also accepts "17".
+#[derive(Deserialize, PartialEq)]
+#[serde(untagged)]
+enum Scalar {
+    Integer(i64),
+    Text(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    fail_on: String,
+    #[serde(default, deserialize_with = "non_null")]
+    overrides: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    run_timeout: String,
+    statement_timeout: String,
+    lock_timeout: String,
+}
+
+// An explicit null must not silently remove checks or required services.
+fn non_null<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Option::<T>::deserialize(deserializer)?
+        .ok_or_else(|| serde::de::Error::custom("expected a collection"))
+}
+
+pub fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+// Keep YAML decoding independent of the working tree. A comparison must
+// eventually supply configuration bytes from its trusted base revision.
+pub fn parse(text: &str) -> io::Result<Config> {
+    if text.len() > MAX_BYTES {
+        return Err(invalid("configuration exceeds 1 MiB"));
+    }
+    let options = serde_saphyr::options! {
+        with_snippet: false,
+        merge_keys: MergeKeyPolicy::Error,
+        no_schema: true,
+        strict_booleans: true,
+        budget: serde_saphyr::budget! { max_aliases: 0, max_depth: 32 },
+    };
+    let config: Config = serde_saphyr::from_str_with_options(text, options).map_err(yaml_error)?;
+    config.validate()?;
+    Ok(config)
+}
+
+// Parser messages may contain SQL or other user data. Only show field names
+// and coordinates, never source lines or scalar values.
+fn yaml_error(error: Error) -> io::Error {
+    let position = error.location().map_or_else(String::new, |loc| {
+        format!(" at line {}, column {}", loc.line(), loc.column())
+    });
+    let message = match error {
+        Error::SerdeUnknownField { field, .. }
+            if field.len() <= 64
+                && field
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) =>
+        {
+            format!("unknown field '{field}'")
+        }
+        Error::SerdeUnknownField { .. } => "unknown field".into(),
+        Error::SerdeMissingField { field, .. } => format!("missing field '{field}'"),
+        Error::DuplicateMappingKey { .. } => "duplicate YAML key".into(),
+        Error::MultipleDocuments { .. } => "expected one YAML document".into(),
+        _ => "invalid YAML or unexpected configuration value".into(),
+    };
+    invalid(format!("{message}{position}"))
+}
+
+impl Config {
+    fn validate(&self) -> io::Result<()> {
+        if self.version != Scalar::Integer(1) {
+            return Err(invalid("version must be 1"));
+        }
+        if self.postgres.major != Scalar::Integer(17) {
+            return Err(invalid("postgres.major must be 17"));
+        }
+        if self.postgres.search_path.is_empty()
+            || self
+                .postgres
+                .search_path
+                .iter()
+                .any(|s| s.trim().is_empty())
+        {
+            return Err(invalid("postgres.search_path needs nonempty schema names"));
+        }
+        if self.migrations.transaction != "per_file" {
+            return Err(invalid("migrations.transaction must be per_file"));
+        }
+        self.validate_paths()?;
+        self.validate_checks()?;
+        self.policy.validate()?;
+        self.limits.validate()
+    }
+
+    fn validate_paths(&self) -> io::Result<()> {
+        let mut services = HashSet::new();
+        for service in &self.contracts.required_services {
+            if service.contains('/') || service.trim() != service || !relative_path(service) {
+                return Err(invalid(
+                    "contracts.required_services needs local directory names",
+                ));
+            }
+            if !services.insert(service) {
+                return Err(invalid("duplicate service in contracts.required_services"));
+            }
+        }
+        for (field, path) in self.directories_and_fixture() {
+            if !relative_path(path) {
+                return Err(invalid(format!(
+                    "{field} must be a relative path inside the project"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_checks(&self) -> io::Result<()> {
+        let mut ids = HashSet::new();
+        for check in &self.checks {
+            if check.id.trim().is_empty() || check.id.trim() != check.id {
+                return Err(invalid(
+                    "checks.id needs a nonempty identifier without padding",
+                ));
+            }
+            if !ids.insert(&check.id) {
+                return Err(invalid("duplicate checks.id"));
+            }
+            if check.sql.trim().is_empty() {
+                return Err(invalid("checks.sql must not be empty"));
+            }
+            if matches!(&check.expect, Scalar::Text(word) if word != "unchanged") {
+                return Err(invalid("checks.expect must be unchanged or an integer"));
+            }
+        }
+        Ok(())
+    }
+
+    fn directories_and_fixture(&self) -> [(&'static str, &str); 3] {
+        [
+            ("migrations.directory", &self.migrations.directory),
+            ("fixtures.file", &self.fixtures.file),
+            ("contracts.directory", &self.contracts.directory),
+        ]
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = (&'static str, PathBuf)> {
+        self.directories_and_fixture()
+            .into_iter()
+            .map(|(field, path)| (field, PathBuf::from(path)))
+            .chain(self.contracts.required_services.iter().map(|service| {
+                (
+                    "contracts.required_services",
+                    Path::new(&self.contracts.directory).join(service),
+                )
+            }))
+    }
+}
+
+const RULES: &[&str] = &[
+    "H001", "H002", "S001", "S002", "S003", "S004", "S005", "S006", "S007", "S008", "S009", "S010",
+    "S011", "S012", "S013", "S014", "S015", "M001", "Q001", "Q002", "Q003", "Q004", "Q005", "I001",
+];
+
+impl Policy {
+    fn validate(&self) -> io::Result<()> {
+        if !matches!(self.fail_on.as_str(), "warning" | "error") {
+            return Err(invalid("policy.fail_on must be warning or error"));
+        }
+        for (code, level) in &self.overrides {
+            if !RULES.contains(&code.as_str()) {
+                return Err(invalid("unknown rule in policy.overrides"));
+            }
+            if !matches!(level.as_str(), "warning" | "error") {
+                return Err(invalid("policy.overrides levels must be warning or error"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Limits {
+    fn validate(&self) -> io::Result<()> {
+        for (field, value) in [
+            ("run_timeout", &self.run_timeout),
+            ("statement_timeout", &self.statement_timeout),
+            ("lock_timeout", &self.lock_timeout),
+        ] {
+            if timeout(value).is_none() {
+                return Err(invalid(format!(
+                    "limits.{field} needs a positive integer followed by ms, s, m or h"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn relative_path(value: &str) -> bool {
+    let path = Path::new(value);
+    !value.trim().is_empty()
+        && !value.contains(['\\', ':', '\0'])
+        && path.file_name().is_some()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+}
+
+fn timeout(value: &str) -> Option<Duration> {
+    let (digits, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit())?);
+    let factor = match unit {
+        "ms" => 1,
+        "s" => 1_000,
+        "m" => 60_000,
+        "h" => 3_600_000,
+        _ => return None,
+    };
+    let millis = digits.parse::<u64>().ok()?.checked_mul(factor)?;
+    (millis > 0).then(|| Duration::from_millis(millis))
+}

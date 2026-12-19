@@ -1,0 +1,27 @@
+version: 1
+postgres:
+  major: 17
+  search_path: [public]
+migrations:
+  directory: db/migrations
+  transaction: per_file
+fixtures:
+  file: db/fixtures/base.sql
+contracts:
+  directory: db/queries
+  required_services: [billing, reporting]
+checks:
+  - id: invoice_count
+    sql: "SELECT count(*) FROM public.invoices"
+    expect: unchanged
+  - id: no_negative_totals
+    sql: "SELECT count(*) FROM public.invoices WHERE total_cents < 0"
+    expect: 0
+policy:
+  fail_on: error
+  overrides:
+    Q002: warning
+limits:
+  run_timeout: 120s
+  statement_timeout: 10s
+  lock_timeout: 2s

@@ -1,3 +1,6 @@
+mod config;
+mod init;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -11,7 +14,7 @@ use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
     arg_required_else_help = true,
     args_conflicts_with_subcommands = true,
     override_usage = "altersift <COMMAND> [ARGS]...\n       altersift --help\n       altersift --version",
-    after_help = "This build provides help and version information only. Pending commands exit with code 2."
+    after_help = "Use 'altersift init' to create or validate altersift.yml. Pending commands exit with code 2."
 )]
 struct Cli {
     /// Print version
@@ -25,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create altersift.yml without overwriting an existing file (pending)
+    /// Create altersift.yml or validate an existing file without changing it
     Init,
     /// Check local SQL files without Docker (pending)
     Lint {
@@ -68,15 +71,28 @@ fn main() -> ExitCode {
         return exit_code(RunStatus::Pass);
     }
 
-    let name = match cli.command {
-        Some(Command::Init) => "init",
-        Some(Command::Lint { .. }) => "lint",
-        Some(Command::Diff(_)) => "diff",
-        Some(Command::Check { .. }) => "check",
-        None => return exit_code(RunStatus::Incomplete),
+    let status = match cli.command {
+        Some(Command::Init) => match init::run() {
+            Ok(message) => {
+                println!("{message}");
+                RunStatus::Pass
+            }
+            Err(error) => {
+                eprintln!("error: altersift.yml: {error}");
+                RunStatus::Incomplete
+            }
+        },
+        Some(Command::Lint { .. }) => pending("lint"),
+        Some(Command::Diff(_)) => pending("diff"),
+        Some(Command::Check { .. }) => pending("check"),
+        None => RunStatus::Incomplete,
     };
+    exit_code(status)
+}
+
+fn pending(name: &str) -> RunStatus {
     eprintln!("error: 'altersift {name}' is not implemented yet.");
-    exit_code(RunStatus::Incomplete)
+    RunStatus::Incomplete
 }
 
 fn exit_code(status: RunStatus) -> ExitCode {
