@@ -31,11 +31,9 @@ fn unavailable_git_is_not_reported_as_a_missing_revision() {
 
 #[test]
 fn comparisons_pin_commits_without_touching_branch_index_or_worktree() {
-    let repo = Repo::new();
+    let repo = Repo::billing();
     let config = repo.0.join("altersift.yml");
-    fs::write(&config, "base contents").unwrap();
-    repo.git(&["add", "altersift.yml"]);
-    repo.git(&["commit", "-qm", "deployed"]);
+    repo.commit("deployed");
     repo.git(&["tag", "-a", "v1", "-m", "deployed"]);
     let base = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["rm", "altersift.yml"]);
@@ -94,6 +92,105 @@ fn comparisons_pin_commits_without_touching_branch_index_or_worktree() {
         error.contains("No altersift.yml in the base revision"),
         "{error}"
     );
+    assert!(error.contains("altersift init") && !error.contains("not implemented"));
+}
+
+#[test]
+fn check_requires_the_base_services_even_if_head_changes_the_list_and_adds_queries() {
+    let repo = Repo::billing();
+    let file = repo.0.join("db/queries/reporting/get_total.sql");
+    let nearby = repo.0.join("db/queries/reporting-extra");
+    fs::create_dir(&nearby).unwrap();
+    fs::rename(&file, nearby.join("get_total.sql")).unwrap();
+    fs::write(file.with_extension("txt"), "private_value").unwrap();
+    repo.commit("reporting has no contracts");
+
+    fs::rename(nearby.join("get_total.sql"), &file).unwrap();
+    let config = repo.0.join("altersift.yml");
+    let candidate = fs::read_to_string(&config)
+        .unwrap()
+        .replace("[billing, reporting]", "[billing]");
+    fs::write(config, candidate).unwrap();
+    repo.commit("drop the requirement and add a candidate-only contract");
+
+    let error = compare(&repo, &["check", "--base", "HEAD~1", "--head", "HEAD"]);
+    assert!(
+        error.contains("--base contracts.required_services[1]"),
+        "{error}"
+    );
+    assert!(!error.contains("not implemented") && !error.contains("private_value"));
+    let diff = compare(&repo, &["diff", "--base", "HEAD~1", "--head", "HEAD"]);
+    assert!(
+        diff.contains("'altersift diff' is not implemented"),
+        "{diff}"
+    );
+    let control = compare(&repo, &["check", "--base", "HEAD", "--head", "HEAD~1"]);
+    assert!(
+        control.contains("'altersift check' is not implemented"),
+        "{control}"
+    );
+}
+
+#[test]
+fn invalid_base_inputs_never_fall_back_to_a_repaired_candidate() {
+    let repo = Repo::billing();
+    let yaml = repo.0.join("altersift.yml");
+    let valid = fs::read(&yaml).unwrap();
+    fs::write(&yaml, b"\xff").unwrap();
+    repo.commit("invalid encoding");
+    fs::write(&yaml, [valid.as_slice(), b"typo: private_value\n"].concat()).unwrap();
+    repo.commit("unknown setting");
+    fs::write(&yaml, &valid).unwrap();
+    let fixture = repo.0.join("db/fixtures/base.sql");
+    let original = fs::read(&fixture).unwrap();
+    fs::remove_file(&fixture).unwrap();
+    repo.commit("missing data");
+    fs::write(&fixture, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    repo.commit("oversized data");
+    fs::write(&fixture, original).unwrap();
+    repo.commit("repaired candidate");
+
+    for (base, expected) in [
+        ("HEAD~4", "--base altersift.yml must be UTF-8"),
+        ("HEAD~3", "--base altersift.yml: unknown field 'typo'"),
+        ("HEAD~2", "--base fixtures.file is missing"),
+        ("HEAD~1", "--base fixtures.file: Git blob exceeds"),
+    ] {
+        for command in ["diff", "check"] {
+            let error = compare(&repo, &[command, "--base", base, "--head", "HEAD"]);
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("not implemented") && !error.contains("private_value"));
+            assert!(!error.contains("SELECT") && !error.contains("Cliente demo"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn committed_fixture_links_are_rejected_even_if_the_worktree_is_safe() {
+    use std::os::unix::fs::symlink;
+
+    let repo = Repo::billing();
+    let directory = repo.0.join("db/fixtures");
+    let file = directory.join("base.sql");
+    fs::rename(&file, directory.join("real.sql")).unwrap();
+    symlink("real.sql", &file).unwrap();
+    repo.commit("linked fixture");
+    fs::remove_file(&file).unwrap();
+    fs::rename(directory.join("real.sql"), &file).unwrap();
+    fs::rename(&directory, repo.0.join("db/real")).unwrap();
+    symlink("real", &directory).unwrap();
+    repo.commit("linked parent");
+    fs::remove_file(&directory).unwrap();
+    fs::rename(repo.0.join("db/real"), &directory).unwrap();
+    repo.commit("regular file and directory");
+    for base in ["HEAD~1", "HEAD~2"] {
+        let error = compare(&repo, &["check", "--base", base, "--head", "HEAD"]);
+        assert!(
+            error.contains("--base fixtures.file") && error.contains("expected a"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

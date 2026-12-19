@@ -16,6 +16,28 @@ impl Repo {
         repo
     }
 
+    pub fn billing() -> Self {
+        let repo = Self::new();
+        let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/billing");
+        for file in [
+            "altersift.yml",
+            "db/migrations/0001_invoices.up.sql",
+            "db/fixtures/base.sql",
+            "db/queries/billing/get_customer.sql",
+            "db/queries/reporting/get_total.sql",
+        ] {
+            let dest = repo.0.join(file);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::copy(example.join(file), dest).unwrap();
+        }
+        repo
+    }
+
+    pub fn commit(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+    }
+
     pub fn git(&self, args: &[&str]) -> String {
         let output = Command::new("git")
             .current_dir(&self.0)

@@ -57,6 +57,31 @@ impl<'a> Snapshot<'a> {
         })
     }
 
+    /// Recursive ls-tree lists leaves only. A leaf in a directory position
+    /// would make the configured path cross a file, symlink or submodule.
+    pub fn check_directory(&self, directory: &Path) -> io::Result<()> {
+        for path in directory.ancestors() {
+            if self.files.contains_key(path.as_os_str().as_encoded_bytes()) {
+                return Err(io::Error::other("expected a directory in the Git tree"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Only direct, regular files count towards a service's contracts.
+    pub fn file_names(&self, directory: &Path) -> impl Iterator<Item = &[u8]> {
+        let mut prefix = directory.as_os_str().as_encoded_bytes().to_vec();
+        prefix.push(b'/');
+        let len = prefix.len();
+        self.files
+            .range(prefix.clone()..)
+            .take_while(move |(path, _)| path.starts_with(&prefix))
+            .filter_map(move |(path, entry)| {
+                let name = &path[len..];
+                (matches!(entry, Entry::File(_)) && !name.contains(&b'/')).then_some(name)
+            })
+    }
+
     /// A missing entry is different from an object the clone cannot supply.
     pub fn read(&self, path: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
         let id = match self.files.get(path) {
@@ -153,14 +178,10 @@ fn parse_tree(tree: &[u8]) -> io::Result<BTreeMap<Vec<u8>, Entry>> {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/mod.rs"]
-mod support;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::support::Repo;
     use std::fs;
-    use support::Repo;
 
     #[test]
     fn reads_original_blob_bytes_even_after_the_branch_moves() {

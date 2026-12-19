@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use altersift_core::Severity;
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Error, MergeKeyPolicy};
 
@@ -94,8 +95,7 @@ pub fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-// Keep YAML decoding independent of the working tree. A comparison must
-// eventually supply configuration bytes from its trusted base revision.
+// Both init and Git comparisons validate YAML without consulting the working tree.
 pub fn parse(text: &str) -> io::Result<Config> {
     if text.len() > MAX_BYTES {
         return Err(invalid("configuration exceeds 1 MiB"));
@@ -174,7 +174,11 @@ impl Config {
                 return Err(invalid("duplicate service in contracts.required_services"));
             }
         }
-        for (field, path) in self.directories_and_fixture() {
+        for (field, path) in self
+            .directory_settings()
+            .into_iter()
+            .chain([("fixtures.file", self.fixtures.file.as_str())])
+        {
             if !relative_path(path) {
                 return Err(invalid(format!(
                     "{field} must be a relative path inside the project"
@@ -205,25 +209,55 @@ impl Config {
         Ok(())
     }
 
-    fn directories_and_fixture(&self) -> [(&'static str, &str); 3] {
+    fn directory_settings(&self) -> [(&'static str, &str); 2] {
         [
             ("migrations.directory", &self.migrations.directory),
-            ("fixtures.file", &self.fixtures.file),
             ("contracts.directory", &self.contracts.directory),
         ]
     }
 
     pub fn paths(&self) -> impl Iterator<Item = (&'static str, PathBuf)> {
-        self.directories_and_fixture()
-            .into_iter()
-            .map(|(field, path)| (field, PathBuf::from(path)))
-            .chain(self.contracts.required_services.iter().map(|service| {
-                (
-                    "contracts.required_services",
-                    Path::new(&self.contracts.directory).join(service),
-                )
-            }))
+        self.directories()
+            .chain([("fixtures.file", self.fixture_path())])
     }
+
+    pub fn directories(&self) -> impl Iterator<Item = (&'static str, PathBuf)> {
+        self.directory_settings()
+            .into_iter()
+            .map(|(field, path)| (field, project_path(path)))
+            .chain(
+                self.service_directories()
+                    .map(|path| ("contracts.required_services", path)),
+            )
+    }
+
+    pub fn service_directories(&self) -> impl Iterator<Item = PathBuf> {
+        let root = project_path(&self.contracts.directory);
+        self.contracts
+            .required_services
+            .iter()
+            .map(move |service| root.join(service))
+    }
+
+    pub fn fixture_path(&self) -> PathBuf {
+        project_path(&self.fixtures.file)
+    }
+
+    pub fn failure_threshold(&self) -> Severity {
+        match self.policy.fail_on.as_str() {
+            "warning" => Severity::Warning,
+            "error" => Severity::Error,
+            _ => unreachable!("validated policy.fail_on"),
+        }
+    }
+}
+
+// Git tree names have no "./" components or repeated separators.
+fn project_path(value: &str) -> PathBuf {
+    Path::new(value)
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect()
 }
 
 const RULES: &[&str] = &[
@@ -325,3 +359,6 @@ fn billing_example_supplies_the_configured_inputs() {
         }
     }
 }
+
+#[cfg(test)]
+mod trust_tests;

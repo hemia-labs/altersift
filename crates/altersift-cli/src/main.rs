@@ -1,13 +1,18 @@
 mod config;
 mod git;
 mod init;
+mod inputs;
 
-use std::io;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use altersift_core::{Revision, RunStatus};
+use altersift_core::RunStatus;
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
+use inputs::{Inputs, Mode};
 
 /// Check how PostgreSQL migrations affect application queries.
 #[derive(Parser)]
@@ -85,37 +90,35 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Lint { .. }) => pending("lint"),
-        Some(Command::Diff(comparison)) => compare("diff", comparison),
-        Some(Command::Check { comparison, .. }) => compare("check", comparison),
+        Some(Command::Diff(comparison)) => compare(Mode::Diff, comparison),
+        Some(Command::Check { comparison, .. }) => compare(Mode::Check, comparison),
         None => RunStatus::Incomplete,
     };
     exit_code(status)
 }
 
-fn compare(name: &str, comparison: Comparison) -> RunStatus {
-    match read_inputs(&comparison) {
-        Ok(()) => pending(name),
+fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
+    let name = match mode {
+        Mode::Diff => "diff",
+        Mode::Check => "check",
+    };
+    let inputs = match Inputs::load(Path::new("."), &comparison.base, &comparison.head, mode) {
+        Ok(inputs) => inputs,
         Err(error) => {
             eprintln!("error: altersift {name}: {error}");
-            RunStatus::Incomplete
+            return RunStatus::Incomplete;
         }
-    }
-}
-
-fn read_inputs(comparison: &Comparison) -> io::Result<()> {
-    let root = Path::new(".");
-    let base = git::Snapshot::load(root, Revision::Base, &comparison.base)?;
-    let head = git::Snapshot::load(root, Revision::Head, &comparison.head)?;
-    let config = base
-        .read(b"altersift.yml", config::MAX_BYTES)
-        .map_err(|error| io::Error::new(error.kind(), format!("--base altersift.yml: {error}")))?;
-    eprintln!("Git commits: --base {} --head {}", base.commit, head.commit);
-    if config.is_none() {
-        eprintln!(
-            "No altersift.yml in the base revision. Commit the configuration before comparing."
-        );
-    }
-    Ok(())
+    };
+    eprintln!(
+        "Git commits: --base {} --head {}",
+        inputs.base.commit, inputs.head.commit
+    );
+    eprintln!(
+        "Loaded --base policy (threshold {:?}) and fixture ({} bytes).",
+        inputs.config.failure_threshold(),
+        inputs.fixture.len()
+    );
+    pending(name)
 }
 
 fn pending(name: &str) -> RunStatus {
