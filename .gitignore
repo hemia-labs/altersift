@@ -1,1 +1,11 @@
 /target/
+*.rs.bk
+__pycache__/
+*.pyc
+
+# Local settings and indexes
+.env
+.env.*
+!.env.example
+/.codegraph/
+.DS_Store
