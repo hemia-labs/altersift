@@ -11,3 +11,4 @@ path = "src/main.rs"
 
 [dependencies]
 altersift-core = { path = "../altersift-core" }
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
