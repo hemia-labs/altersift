@@ -36,7 +36,7 @@ jobs:
         run: |
           uname -sm
           test "$(uname -m)" = "${{ matrix.arch }}"
-      - name: Check the pinned toolchain and workspace
+      - name: Check workspace with pinned Rust and test with Rust 1.88.0
         run: ./scripts/ci.sh
 
   fork-lint:

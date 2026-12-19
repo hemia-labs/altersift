@@ -4,14 +4,6 @@ set -eu
 unset CDPATH RUSTUP_TOOLCHAIN
 cd "$(dirname "$0")/.."
 
-./scripts/check-toolchain.sh
-
-# F0 has no product workspace. A partial F1 checkout must fail explicitly.
-if [ ! -e Cargo.toml ] && [ ! -e Cargo.lock ] && [ ! -e crates ]; then
-    echo "F0 · Toolchain verified. The product workspace starts in F1."
-    exit 0
-fi
-
 for file in Cargo.toml Cargo.lock; do
     if [ ! -f "$file" ]; then
         echo "Incomplete workspace. Missing $file at the repository root." >&2
@@ -19,7 +11,13 @@ for file in Cargo.toml Cargo.lock; do
     fi
 done
 
+./scripts/check-toolchain.sh
+
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+
+rustup toolchain install 1.88.0 --profile minimal --no-self-update
+cargo +1.88.0 test --workspace --locked
+
 cargo build --locked -p altersift-cli --bin altersift
