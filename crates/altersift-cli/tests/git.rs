@@ -252,7 +252,7 @@ fn invalid_base_inputs_never_fall_back_to_a_repaired_candidate() {
             let error = compare(&repo, &[command, "--base", base, "--head", "HEAD"]);
             assert!(error.contains(expected), "{error}");
             assert!(!error.contains("not implemented") && !error.contains("private_value"));
-            assert!(!error.contains("SELECT") && !error.contains("Cliente demo"));
+            assert!(!error.contains("SELECT") && !error.contains("Demo customer"));
         }
     }
 }
