@@ -52,33 +52,10 @@ fn help_lists_commands_and_their_arguments() {
 }
 
 #[test]
-fn pending_commands_report_incomplete_without_writing_files() {
+fn pending_lint_reports_incomplete_without_writing_files() {
     let dir = std::env::temp_dir().join(format!("altersift-cli-{}", process::id()));
     fs::create_dir(&dir).unwrap();
-    let cases: &[&[&str]] = &[
-        &["lint", "one.sql"],
-        &["lint", "one.sql", "two.sql"],
-        &[
-            "diff",
-            "--base",
-            "v1",
-            "--head",
-            "HEAD",
-            "--out-dir",
-            "reports",
-        ],
-        &["check", "--base", "v1", "--head", "HEAD"],
-        &[
-            "check",
-            "--base",
-            "v1",
-            "--head",
-            "HEAD",
-            "--app-first",
-            "--out-dir",
-            "reports",
-        ],
-    ];
+    let cases: &[&[&str]] = &[&["lint", "one.sql"], &["lint", "one.sql", "two.sql"]];
     for args in cases {
         let output = altersift().current_dir(&dir).args(*args).output().unwrap();
         let error = incomplete(output);

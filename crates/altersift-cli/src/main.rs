@@ -1,10 +1,12 @@
 mod config;
+mod git;
 mod init;
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use altersift_core::RunStatus;
+use altersift_core::{Revision, RunStatus};
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 
 /// Check how PostgreSQL migrations affect application queries.
@@ -83,11 +85,37 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Lint { .. }) => pending("lint"),
-        Some(Command::Diff(_)) => pending("diff"),
-        Some(Command::Check { .. }) => pending("check"),
+        Some(Command::Diff(comparison)) => compare("diff", comparison),
+        Some(Command::Check { comparison, .. }) => compare("check", comparison),
         None => RunStatus::Incomplete,
     };
     exit_code(status)
+}
+
+fn compare(name: &str, comparison: Comparison) -> RunStatus {
+    match read_inputs(&comparison) {
+        Ok(()) => pending(name),
+        Err(error) => {
+            eprintln!("error: altersift {name}: {error}");
+            RunStatus::Incomplete
+        }
+    }
+}
+
+fn read_inputs(comparison: &Comparison) -> io::Result<()> {
+    let root = Path::new(".");
+    let base = git::Snapshot::load(root, Revision::Base, &comparison.base)?;
+    let head = git::Snapshot::load(root, Revision::Head, &comparison.head)?;
+    let config = base
+        .read(b"altersift.yml", config::MAX_BYTES)
+        .map_err(|error| io::Error::new(error.kind(), format!("--base altersift.yml: {error}")))?;
+    eprintln!("Git commits: --base {} --head {}", base.commit, head.commit);
+    if config.is_none() {
+        eprintln!(
+            "No altersift.yml in the base revision. Commit the configuration before comparing."
+        );
+    }
+    Ok(())
 }
 
 fn pending(name: &str) -> RunStatus {
