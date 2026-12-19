@@ -1,0 +1,37 @@
+name: SQL rule proposal
+description: Suggest a new check for a PostgreSQL migration or query.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use English and synthetic SQL only. Never paste production queries,
+        credentials or customer data. For suspected vulnerabilities, follow the
+        [security policy](https://github.com/hemia-labs/altersift/security/policy).
+  - type: textarea
+    id: risk
+    attributes:
+      label: Risk and PostgreSQL version
+      description: What can break, on which version, and who would be affected?
+    validations:
+      required: true
+  - type: textarea
+    id: trigger
+    attributes:
+      label: SQL that should trigger the rule
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: control
+    attributes:
+      label: Similar SQL that should pass
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: Expected finding
+      description: Suggest a severity, message and fix. Mention any cases the rule might misclassify.
+    validations:
+      required: true
