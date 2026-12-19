@@ -30,6 +30,89 @@ fn compare_with_path(
     String::from_utf8(output.stderr).unwrap()
 }
 
+fn billing_demo(parent: &Repo) -> Command {
+    let mut prepare = Command::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/billing/prepare.sh"
+    ));
+    prepare
+        .current_dir(&parent.0)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("GIT_DIR", parent.0.join(".git"))
+        .env("GIT_WORK_TREE", &parent.0);
+    prepare
+}
+
+#[test]
+fn billing_demo_compares_both_candidates_to_the_same_deployed_commit() {
+    let parent = Repo::new();
+    let output = billing_demo(&parent).arg("billing demo").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(parent.git(&["tag", "--list"]).is_empty());
+    let demo = Repo(parent.0.join("billing demo"));
+    let base = demo.git(&["rev-parse", "v1.0.0"]);
+    let query = "db/queries/billing/get_customer.sql";
+    let migration = "db/migrations/0002_invoice_fields.up.sql";
+    assert_eq!(demo.git(&["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(
+        demo.git(&["diff", "--name-status", "v1.0.0", "HEAD"]),
+        format!("A\t{migration}\nM\t{query}")
+    );
+    assert_eq!(
+        demo.git(&["diff", "--name-status", "v1.0.0", "queries-only"]),
+        format!("M\t{query}")
+    );
+    let change = demo.git(&["show", &format!("HEAD:{migration}")]);
+    assert!(change.contains("RENAME COLUMN customer_name TO display_name"));
+    assert!(change.contains("ALTER COLUMN total_cents TYPE bigint"));
+    for (reference, projection) in [
+        ("v1.0.0", "customer_name"),
+        ("HEAD", "display_name"),
+        ("queries-only", "customer_name AS display_name"),
+    ] {
+        let sql = demo.git(&["show", &format!("{reference}:{query}")]);
+        assert!(sql == format!("SELECT {projection} FROM public.invoices WHERE id = $1;"));
+    }
+
+    for (reference, count) in [("HEAD", 1), ("queries-only", 0)] {
+        let head = demo.git(&["rev-parse", reference]);
+        assert_eq!(demo.git(&["rev-parse", &format!("{reference}^")]), base);
+        for mode in ["diff", "check"] {
+            let log = compare(&demo, &[mode, "--base", "v1.0.0", "--head", reference]);
+            assert!(
+                log.contains(&format!("--base {base} --head {head}")),
+                "{log}"
+            );
+            assert!(log.contains(&format!("New up migrations: {count}\n")));
+            let versions: Vec<_> = log
+                .lines()
+                .filter_map(|line| line.strip_prefix("New migration version: "))
+                .collect();
+            assert_eq!(versions, vec!["2"; count]);
+            assert_eq!(
+                log.contains("Query contracts: --base 2 --head 2"),
+                mode == "check"
+            );
+            assert!(log.contains("SQL checks are pending") && !log.contains("H00"));
+            assert!(!log.contains("SELECT") && !log.contains("ALTER TABLE"));
+        }
+    }
+    assert!(demo.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn billing_demo_refuses_to_reuse_an_existing_directory() {
+    let parent = Repo::new();
+    let file = parent.0.join("altersift.yml");
+    fs::write(&file, "keep").unwrap();
+    let output = billing_demo(&parent).arg(".").output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+    assert_eq!(parent.git(&["status", "--porcelain"]), "?? altersift.yml");
+    assert!(parent.git(&["tag", "--list"]).is_empty());
+}
+
 #[test]
 fn unavailable_git_is_not_reported_as_a_missing_revision() {
     let repo = Repo::new();
