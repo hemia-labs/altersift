@@ -1,0 +1,37 @@
+name: Bug report
+description: Report unexpected CLI behavior or an incorrect finding.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use English and synthetic data only.
+        Remove credentials, customer data and private links. For a suspected
+        vulnerability, stop here and follow the [security policy](https://github.com/hemia-labs/altersift/security/policy).
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include the AlterSift version or commit, operating system and CPU architecture.
+      placeholder: "0.1.0-dev, Ubuntu 24.04, x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the exact command and minimal synthetic inputs. For Git comparisons, describe both revisions.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Actual behavior
+      description: Include the exit code and any relevant finding IDs or redacted diagnostics.
+    validations:
+      required: true

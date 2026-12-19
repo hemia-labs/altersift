@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 240" width="1080" height="240" role="img" aria-labelledby="title">
+  <title id="title">AlterSift</title>
+  <defs>
+    <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
+      <path d="M0 30V0H30" fill="none" stroke="#FFFFFF" stroke-opacity=".16" stroke-width="2"/>
+    </pattern>
+    <path id="steps" d="M0 30h30v30h30v30h30v30h30v30h30v30h30v30h30v30H0Z"
+          fill="url(#grid)" stroke="#FFFFFF" stroke-opacity=".16"/>
+  </defs>
+
+  <rect width="1080" height="240" fill="#101010"/>
+  <g id="corners">
+    <use href="#steps"/>
+    <use href="#steps" transform="translate(1080 0) scale(-1 1)"/>
+    <path fill="#FF5600" d="M1 121h28v28H1z M31 151h28v28H31z M61 181h28v28H61z M1 211h28v28H1z M31 211h28v28H31z M91 211h28v28H91z
+                            M1051 91h28v28h-28z M1021 121h28v28h-28z M991 151h28v28h-28z M1051 151h28v28h-28z M1021 181h28v28h-28z M961 211h28v28h-28z"/>
+    <path fill="#FFD000" d="M121 211h28v28h-28z M931 211h28v28h-28z"/>
+  </g>
+
+  <g transform="translate(272 57) scale(.72)">
+    <g id="mark" fill="#FF5600">
+      <rect width="50" height="50"/>
+      <rect x="62" width="50" height="50"/>
+      <rect x="124" width="50" height="50"/>
+      <rect y="62" width="50" height="50"/>
+      <rect x="62" y="62" width="50" height="50"/>
+      <rect y="124" width="50" height="50"/>
+      <rect x="124" y="124" width="50" height="50" fill="#FFD000"/>
+    </g>
+    <g id="wordmark" transform="translate(204 34)" fill="#FFFFFF" fill-rule="evenodd">
+      <path d="M0 100 37 4H62L100 100H76L69 80H31L24 100ZM38 61H62L50 28Z"/>
+      <path d="M106 3H127V100H106Z"/>
+      <path id="t" d="M145 11H166V30H184V48H166V74Q166 86 184 81V99Q179 101 169 101Q145 101 145 78V48H136V30H145Z"/>
+      <path d="M259 71H213Q215 85 231 85Q241 85 248 78L258 91Q248 102 229 102C205 102 192 87 192 65S206 28 227 28C251 28 263 45 259 71ZM213 58H240Q240 45 227 45Q215 45 213 58Z"/>
+      <path d="M271 30H291V41Q298 27 314 29V50Q292 48 292 68V100H271Z"/>
+      <path d="M320 84 335 69Q346 83 361 83Q372 83 372 74C372 59 322 66 322 32C322 14 336 2 357 2Q378 2 391 17L377 32Q368 21 356 21Q344 21 344 30C344 44 394 39 394 72C394 91 380 102 359 102Q334 102 320 84Z"/>
+      <circle cx="414" cy="13" r="12"/>
+      <path d="M404 30H425V100H404Z"/>
+      <path d="M444 100V48H434V30H444V27Q444 1 470 1Q477 1 482 3V21Q465 17 465 29V30H482V48H465V100Z"/>
+      <use href="#t" x="355"/>
+    </g>
+  </g>
+</svg>

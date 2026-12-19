@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a change to a command, configuration or workflow.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English and use synthetic examples only. Omit credentials,
+        private links and customer data. For suspected vulnerabilities, follow
+        the [security policy](https://github.com/hemia-labs/altersift/security/policy).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task and where the current workflow gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Show a sample command, configuration or workflow and the result you expect.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives
+      description: What have you tried, and what is still missing?
