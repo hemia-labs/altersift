@@ -1,5 +1,4 @@
-use std::fs;
-use std::process::{self, Command, Output};
+use std::process::Command;
 
 fn altersift() -> Command {
     Command::new(env!("CARGO_BIN_EXE_altersift"))
@@ -10,12 +9,6 @@ fn info(args: &[&str]) -> String {
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
     String::from_utf8(output.stdout).unwrap()
-}
-
-fn incomplete(output: Output) -> String {
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty());
-    String::from_utf8(output.stderr).unwrap()
 }
 
 #[test]
@@ -54,28 +47,6 @@ fn help_lists_commands_and_their_arguments() {
 }
 
 #[test]
-fn lint_reports_every_missing_input_without_writing_files() {
-    let dir = std::env::temp_dir().join(format!("altersift-cli-{}", process::id()));
-    fs::create_dir(&dir).unwrap();
-    let cases: &[&[&str]] = &[&["lint", "one.sql"], &["lint", "one.sql", "two.sql"]];
-    for args in cases {
-        let output = altersift().current_dir(&dir).args(*args).output().unwrap();
-        let error = incomplete(output);
-        assert!(
-            error
-                .lines()
-                .any(|line| line == "PostgreSQL grammar: 170004")
-        );
-        for file in &args[1..] {
-            assert!(error.contains(&format!("{file}: incomplete")), "{error}");
-        }
-        assert!(!error.contains("not implemented"));
-        assert!(!error.contains("S001"));
-    }
-    fs::remove_dir(dir).expect("lint must leave the directory empty");
-}
-
-#[test]
 fn invalid_invocations_show_usage_errors_instead_of_running_a_command() {
     let cases: &[(&[&str], &str)] = &[
         (&[], "Usage: altersift"),
@@ -93,7 +64,10 @@ fn invalid_invocations_show_usage_errors_instead_of_running_a_command() {
         (&["check", "--base=", "--head", "HEAD"], "--base"),
     ];
     for &(args, expected) in cases {
-        let error = incomplete(altersift().args(args).output().unwrap());
+        let output = altersift().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(expected), "{args:?}: {error}");
         assert!(!error.contains("not implemented"));
     }

@@ -1,33 +1,17 @@
-use std::fs;
-use std::path::PathBuf;
-use std::process::{self, Command};
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[path = "support/project.rs"]
+mod project;
 
-struct Project(PathBuf);
+use std::fs;
+
+use project::Project;
 
 impl Project {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("altersift-lint-{}-{id}", process::id()));
-        fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-
     fn write(&self, name: &str, data: impl AsRef<[u8]>) {
         fs::write(self.0.join(name), data).unwrap();
     }
 
     fn lint(&self, files: &[&str], code: i32) -> String {
-        let output = Command::new(env!("CARGO_BIN_EXE_altersift"))
-            .current_dir(&self.0)
-            .env_clear()
-            .env("PATH", "")
-            .arg("lint")
-            .args(files)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let output = self.run("lint", files, code);
         assert!(output.stdout.is_empty());
         let report = String::from_utf8(output.stderr).unwrap();
         assert!(!report.contains("private_marker"));
@@ -38,9 +22,22 @@ impl Project {
     }
 }
 
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+#[test]
+fn lint_reports_every_missing_input_without_writing_files() {
+    let project = Project::new();
+    let files = ["one.sql", "two.sql"];
+    for inputs in [&files[..1], &files[..]] {
+        let report = project.lint(inputs, 2);
+        assert!(
+            report
+                .lines()
+                .any(|line| line == "PostgreSQL grammar: 170004")
+        );
+        for file in inputs {
+            assert!(report.contains(&format!("{file}: incomplete")), "{report}");
+        }
+        assert!(!report.contains("S001"));
+        assert_eq!(fs::read_dir(&project.0).unwrap().count(), 0);
     }
 }
 
