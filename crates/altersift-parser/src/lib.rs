@@ -2,6 +2,12 @@
 
 use thiserror::Error;
 
+mod operations;
+mod source;
+
+pub use operations::{Operation, OperationKind, QualifiedName, parse_operations};
+pub use source::SourceSpan;
+
 #[cfg(test)]
 mod tests;
 
