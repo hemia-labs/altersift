@@ -162,7 +162,12 @@ It requires a C compiler, system headers, a linker, `ar` and a shared
 `protobuf-compiler` and check `protoc --version`.
 
 Run `cargo test --locked -p altersift-parser` to check PostgreSQL 17 syntax
-without starting a server. Run `./scripts/ci.sh` to check formatting, run
+without starting a server. The [lint rules](crates/altersift-rules/src/lint.rs)
+flag invalid syntax, dropped tables or columns and truncation as errors.
+Renames and column type changes produce warnings. These rules are available
+in the Rust library. The CLI does not apply them yet.
+
+Run `./scripts/ci.sh` to check formatting, run
 Clippy, test the workspace with Rust [1.96.1](rust-toolchain.toml) and 1.88.0
 using the same [lockfile](Cargo.lock), and build the CLI. See the
 [compatibility matrix](docs/compatibility.md) and

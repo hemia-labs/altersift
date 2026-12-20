@@ -52,6 +52,7 @@ result and any gaps. Use only synthetic fixtures and disposable resources.
 | Packaging | Run `python3 -B -m unittest discover -s tests -v` and follow the [local rehearsal](docs/releases.md#rehearse-the-package-locally). |
 | Rust or build tooling | Install rustup and the [native build tools](README.md#development), then run `./scripts/ci.sh`. |
 | SQL parser or its dependencies | Run `cargo test --locked -p altersift-parser` and the [two-compiler check](docs/compatibility.md#rust). |
+| Static SQL rules | Run `cargo test --locked -p altersift-rules --test lint`. Cover a case that triggers the rule and a similar one that does not. |
 
 The CI script tests the workspace with the pinned compiler and the minimum
 Rust version using the same `Cargo.lock`. Include lockfile changes with the
