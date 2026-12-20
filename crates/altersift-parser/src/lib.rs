@@ -1,0 +1,60 @@
+//! Parse PostgreSQL 17 SQL without contacting a server or executing statements.
+
+use thiserror::Error;
+
+mod operations;
+mod source;
+
+pub use operations::{Operation, OperationKind, QualifiedName, parse_operations};
+pub use source::SourceSpan;
+
+#[cfg(test)]
+mod tests;
+
+/// Native errors can quote identifiers and literal values from the input.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ParseError {
+    #[error("invalid PostgreSQL syntax")]
+    Syntax,
+    #[error("SQL contains a NUL byte")]
+    NulByte,
+    #[error("expected PostgreSQL 17 grammar, found version {0}")]
+    UnsupportedGrammar(i32),
+    #[error("could not read the PostgreSQL parse tree")]
+    InvalidTree,
+}
+
+/// Keep the native tree inside this crate so callers do not depend on its schema.
+pub struct ParsedSql {
+    tree: pg_query::protobuf::ParseResult,
+}
+
+impl ParsedSql {
+    fn new(tree: pg_query::protobuf::ParseResult) -> Result<Self, ParseError> {
+        if tree.version / 10_000 != 17 {
+            return Err(ParseError::UnsupportedGrammar(tree.version));
+        }
+        Ok(Self { tree })
+    }
+
+    /// PostgreSQL's numeric version, for example 170004 for 17.4.
+    pub fn grammar_version(&self) -> i32 {
+        self.tree.version
+    }
+
+    pub fn statement_count(&self) -> usize {
+        self.tree.stmts.len()
+    }
+}
+
+/// Parse a complete input. A syntax error invalidates the whole batch.
+pub fn parse(sql: &str) -> Result<ParsedSql, ParseError> {
+    let tree = pg_query::parse(sql)
+        .map_err(|error| match error {
+            pg_query::Error::Parse(_) => ParseError::Syntax,
+            pg_query::Error::Conversion(_) => ParseError::NulByte,
+            _ => ParseError::InvalidTree,
+        })?
+        .protobuf;
+    ParsedSql::new(tree)
+}

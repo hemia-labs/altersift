@@ -16,6 +16,16 @@ cargo run --locked -p altersift-cli --bin altersift -- init
 The command exits with code `0` and leaves the existing file unchanged.
 It validates the configuration and paths. It does not execute the SQL.
 
+From the same directory, check the candidate migration without applying it.
+
+```sh
+cargo run --locked -p altersift-cli --bin altersift -- lint changes/0002_invoice_fields.up.sql
+```
+
+The static checks warn about renaming `customer_name` (`S005`) and changing
+`total_cents` to `bigint` (`S006`). The command exits with `0`. Verifying that
+deployed queries still work requires a separate compatibility check.
+
 ## What the example covers
 
 Both services pass an invoice ID as `$1`.

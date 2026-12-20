@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 altersift-core = { path = "../altersift-core" }
+altersift-parser = { path = "../altersift-parser" }

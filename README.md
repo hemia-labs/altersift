@@ -17,33 +17,40 @@
 <p align="center">
   <a href="#try-the-billing-example">Demo</a> ·
   <a href="#install-from-source">Install</a> ·
-  <a href="#history-findings">Checks</a> ·
+  <a href="#lint-local-migrations">Lint</a> ·
+  <a href="#history-findings">History</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-AlterSift is a Rust CLI that compares two Git commits. It flags changes to
-deployed migrations, lists new versions and collects SQL queries by service.
+AlterSift is a Rust CLI that checks local PostgreSQL migrations for syntax
+errors and risky changes. It can also compare two Git commits to flag changes
+to deployed migrations, list new versions and collect SQL queries by service.
 
-**In development.** The CLI checks configuration and migration history.
-Comparisons with valid history exit with `2` (incomplete) until AlterSift
-can run migrations and test deployed queries against PostgreSQL.
+**In development.** Git comparisons with valid history exit with `2`
+(incomplete) until AlterSift can run migrations and test deployed queries
+against PostgreSQL.
 
 ## Try the billing example
 
-From the repository root, build with [rustup](https://rustup.rs/) and a native
-linker. The demo also needs Git. It runs locally without Docker, a database
-or credentials.
+Install [rustup](https://rustup.rs/), Git and the [native build tools](#development).
+Run the following from the repository root. The demo runs locally without
+Docker, a database or credentials.
 
 ```sh
 cargo build --locked -p altersift-cli --bin altersift
 bin="$PWD/target/debug/altersift"
 "$bin" --help
 (cd examples/billing && "$bin" init)
+"$bin" lint examples/billing/changes/0002_invoice_fields.up.sql
 ```
 
 `init` validates the [billing configuration](examples/billing/altersift.yml)
-and leaves it unchanged. To compare revisions, create a temporary Git repository
-with the deployed version tagged as `v1.0.0`.
+and leaves it unchanged. `lint` warns about renaming `customer_name` on line 1
+(`S005`) and changing the type of `total_cents` on line 2 (`S006`). Both
+commands exit with `0`.
+
+To compare revisions, create a temporary Git repository with the deployed
+version tagged as `v1.0.0`.
 
 ```sh
 demo="$(mktemp -d)/billing"
@@ -73,8 +80,9 @@ This time there are zero new migrations and two queries in each revision.
 
 ## Install from source
 
-To use this development build outside the checkout, run these commands from
-the repository root with [rustup](https://rustup.rs/) and a native linker.
+To use this development build outside the checkout, install
+[rustup](https://rustup.rs/) and the [native build tools](#development).
+Then run these commands from the repository root.
 
 ```sh
 cargo install --locked --path crates/altersift-cli
@@ -86,6 +94,37 @@ find `altersift`, add the installation directory printed by Cargo to your
 `PATH`.
 
 ## Use AlterSift in your project
+
+### Lint local migrations
+
+Pass one or more files directly to `lint`. It runs without Git, Docker,
+`altersift.yml` or a database. It reads each file without executing SQL or
+writing reports. A passing lint run covers static checks only. It cannot
+confirm that deployed queries still work.
+
+```sh
+altersift lint db/migrations/0001_invoices.up.sql db/migrations/0002_invoice_fields.up.sql
+```
+
+| Code | Finding | Level |
+| --- | --- | --- |
+| `S001` | Invalid PostgreSQL 17 syntax | Error |
+| `S002` | Drop a table | Error |
+| `S003` | Drop a column | Error |
+| `S004` | Truncate a table | Error |
+| `S005` | Rename a table or column | Warning |
+| `S006` | Change a column type | Warning |
+
+Use regular UTF-8 files up to **1 MiB each**. File symlinks are rejected.
+Diagnostics go to stderr in path and line order. `S001` covers the whole
+file, so line 1 marks the file start. Other rules point to the statement.
+
+Creating a table and adding a column are supported. Valid operations outside
+the supported set, such as `DROP VIEW`, make the run incomplete. AlterSift
+continues checking the other files and retains any findings. The time limit
+for the whole run is 120 seconds.
+
+### Compare Git revisions
 
 Run `altersift init` from your project's root to create
 [`altersift.yml`](crates/altersift-cli/src/altersift.example.yml).
@@ -111,7 +150,7 @@ altersift check --base deployed --head HEAD
 | `init` | Creates the configuration or validates the existing file without rewriting it. |
 | `diff` | Checks migration history and lists new versions. Schema comparison is pending. |
 | `check` | Performs the history checks and collects query files separately for each commit. SQL validation is pending. |
-| `lint` | Accepts file arguments and exits with `2`. Local SQL analysis is pending. |
+| `lint` | Checks the supplied local files for syntax errors and risky operations. |
 
 Both comparisons resolve the revisions to commit IDs and read committed files.
 They leave the branch, index and working tree unchanged. If a commit is missing
@@ -148,21 +187,25 @@ of the original Git bytes. Changes to line endings count as edits.
 
 | Code | Meaning today |
 | --- | --- |
-| `0` | Successful initialization, configuration validation, help or version output. |
-| `1` | A history violation blocks the comparison and all required inputs are available. |
-| `2` | Invalid arguments, missing or invalid inputs, or pending SQL checks. Missing evidence takes priority over `1` and preserves any findings already reported. |
+| `0` | Lint completed without errors. Successful initialization, configuration validation, help and version output also return `0`. |
+| `1` | A lint error or history violation blocks the review and all required inputs are available. |
+| `2` | Invalid arguments, unavailable inputs, unsupported operations, a timeout or pending checks. Incomplete coverage takes priority over `1` and preserves existing findings. |
 
 ## Development
 
-Run `./scripts/ci.sh` to check formatting, run Clippy, test the workspace with
-Rust [1.96.1](rust-toolchain.toml) and 1.88.0 using the same [lockfile](Cargo.lock),
-and build the CLI.
-
-The [parser probe](scripts/check-pg-query.sh) tests PostgreSQL 17 syntax
-separately from the CLI. It requires a C compiler, system headers, a linker,
-`ar` and a shared `libclang`. Use Xcode on macOS or `build-essential` and
+The CLI builds the [PostgreSQL parser](crates/altersift-parser) from source.
+It requires a C compiler, system headers, a linker, `ar` and a shared
+`libclang`. Use Xcode on macOS or `build-essential` and
 `libclang-dev` on Debian. For Debian x86_64 under QEMU on arm64, also install
-`protobuf-compiler` and check `protoc --version`. See the
+`protobuf-compiler` and check `protoc --version`.
+
+Run `cargo test --locked -p altersift-parser` to check PostgreSQL 17 syntax
+without starting a server. Run `cargo test --locked -p altersift-cli --test lint`
+to check the [lint rules](crates/altersift-rules/src/lint.rs) through the CLI.
+
+Run `./scripts/ci.sh` to check formatting, run
+Clippy, test the workspace with Rust [1.96.1](rust-toolchain.toml) and 1.88.0
+using the same [lockfile](Cargo.lock), and build the CLI. See the
 [compatibility matrix](docs/compatibility.md) and
 [local packaging instructions](docs/releases.md) for the optional checks.
 

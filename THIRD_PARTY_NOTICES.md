@@ -7,11 +7,12 @@ dependencies and the native code included in that build.
 
 ## CLI dependencies
 
-The F2.4 workspace uses `clap` with `std`, `derive`, `help`, `usage` and
+The F3.1 workspace uses `clap` with `std`, `derive`, `help`, `usage` and
 `error-context`, `serde` with `derive`, `serde-saphyr` with `deserialize` only,
 `sha2` without default features for migration checksums and `libc` on Unix.
-The Linux x86_64 tree includes `core_detect`. The macOS
-arm64 tree omits it. Cargo locks `memchr` for other targets.
+The CLI links the [native parser](#postgresql-parser) through
+`altersift-parser`. The Linux x86_64 tree includes `core_detect`. The macOS
+arm64 tree omits it.
 
 The MIT permission, conditions and disclaimer reproduced under `pg_query`
 below also apply to the following crates. The copyright lines come from
@@ -28,6 +29,8 @@ the license files in each crate archive.
 | proc-macro2 | 1.0.107 | Macro dependency | No separate copyright line |
 | quote | 1.0.47 | Macro dependency | No separate copyright line |
 | syn | 3.0.10 | Macro dependency | No separate copyright line |
+| syn | 2.0.119 | Macro dependency | No separate copyright line |
+| thiserror-impl | 1.0.69 | Procedural macro | No separate copyright line |
 | unicode-ident | 1.0.27 | Macro dependency | No separate MIT copyright line. Additional Unicode notice below. |
 | annotate-snippets | 0.12.18 | CLI | Copyright (c) Individual contributors |
 | arraydeque | 0.5.1 | CLI | Copyright (c) 2018 Andy Lok <andylokandy@hotmail.com> |
@@ -43,7 +46,6 @@ the license files in each crate archive.
 | granit-parser | 1.3.0 | CLI | Copyright (c) 2015 Chen Yuheng · Copyright (c) 2023 Ethiraric · Copyright (c) 2026 Bourumir Wyngs |
 | hybrid-array | 0.4.15 | CLI | Copyright (c) 2022-2026 The RustCrypto Project Developers |
 | libc | 0.2.191 | CLI | Copyright (c) The Rust Project Developers |
-| memchr | 2.8.4 | Lockfile only | Copyright (c) 2015 Andrew Gallant |
 | multiversion_no_op | 1.0.0 | Procedural macro | Copyright Mozilla Foundation |
 | num-traits | 0.2.19 | CLI | Copyright (c) 2014 The Rust Project Developers |
 | rustversion | 1.0.23 | Procedural macro | No separate copyright line |
@@ -153,7 +155,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-## F0 parser probe
+## PostgreSQL parser
 
 The reviewed [pg_query 6.1.1 archive](https://crates.io/crates/pg_query/6.1.1)
 has SHA-256 `6ca6fdb8f9d32182abf17328789f87f305dd8c8ce5bf48c5aa2b5cffc94e1c04`.
@@ -162,12 +164,14 @@ compiles a static library from libpg_query, parts of PostgreSQL, generated
 protobuf code, protobuf-c and xxHash. The notices below cover the parser
 sources independently of any PostgreSQL server image used during testing.
 
-## Rust libraries in the F0 packaging rehearsal
+## Rust libraries in the CLI parser and F0 packaging rehearsal
 
-The normal dependency trees, excluding procedural macros and build tools,
-matched on both targets. The temporary lockfile had SHA-256
+The parser's runtime dependencies match on both targets. The CLI uses
+the workspace [lockfile](Cargo.lock). The separate F0 rehearsal used
+a temporary lockfile with SHA-256
 `728b34f2c3ee4b525d60c628af06976c076b23d9d1c00fca50f17948ea5cac1a`.
-The Apache License 2.0 for `prost` 0.13.5 is included in `LICENSE`.
+The Apache License 2.0 for `prost` and its procedural macro `prost-derive`
+(both 0.13.5) is included in `LICENSE`.
 
 The MIT permission, conditions and disclaimer reproduced below for
 `pg_query` also apply to the following crates. Their individual notices

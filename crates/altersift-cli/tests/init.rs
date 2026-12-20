@@ -1,34 +1,20 @@
+#[path = "support/project.rs"]
+mod project;
+
 use std::fs;
 use std::path::PathBuf;
-use std::process::{self, Command};
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+use project::Project;
 
 const EXAMPLE: &str = include_str!("../src/altersift.example.yml");
 
-struct Project(PathBuf);
-
 impl Project {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("altersift-init-{}-{id}", process::id()));
-        fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-
     fn config(&self) -> PathBuf {
         self.0.join("altersift.yml")
     }
 
     fn init(&self, code: i32) -> String {
-        let output = Command::new(env!("CARGO_BIN_EXE_altersift"))
-            .arg("init")
-            .env_clear()
-            .env("PATH", "")
-            .current_dir(&self.0)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let output = self.run("init", &[], code);
         if code == 0 {
             assert!(output.stderr.is_empty());
             String::from_utf8(output.stdout).unwrap()
@@ -46,12 +32,6 @@ impl Project {
         let error = self.init(2);
         assert!(error.contains(reason), "expected {reason:?} in {error:?}");
         assert_eq!(fs::read_to_string(self.config()).unwrap(), yaml);
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

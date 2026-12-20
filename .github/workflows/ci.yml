@@ -36,6 +36,11 @@ jobs:
         run: |
           uname -sm
           test "$(uname -m)" = "${{ matrix.arch }}"
+      - name: Install libclang for the PostgreSQL parser
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libclang-dev
       - name: Check workspace with pinned Rust and test with Rust 1.88.0
         run: ./scripts/ci.sh
 
