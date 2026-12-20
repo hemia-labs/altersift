@@ -5,6 +5,13 @@ use std::path::Path;
 use altersift_core::{Coverage, Finding, Location, Revision, RunResult, Severity};
 use altersift_parser::{OperationKind, ParseError, QualifiedName, parse_operations};
 
+/// Unsupported statements are coverage gaps, separate from rule violations.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FileReport {
+    pub result: RunResult,
+    pub unsupported_lines: Vec<usize>,
+}
+
 /// Analyze a complete SQL file. Syntax errors invalidate the batch and point to
 /// the file's first line. Unsupported operations mark coverage incomplete while
 /// retaining other findings. Parser failures are returned separately.
@@ -13,16 +20,29 @@ pub fn analyze(
     path: impl AsRef<Path>,
     sql: &str,
 ) -> Result<RunResult, ParseError> {
+    Ok(analyze_file(revision, path, sql)?.result)
+}
+
+/// Include the starting lines of unsupported statements in the same parser pass.
+pub fn analyze_file(
+    revision: Revision,
+    path: impl AsRef<Path>,
+    sql: &str,
+) -> Result<FileReport, ParseError> {
     let path = path.as_ref();
     let location = |line| Location {
         revision,
         path: path.to_string_lossy().into_owned(),
         line,
     };
-    let mut result = RunResult {
-        coverage: Coverage::Complete,
-        findings: Vec::new(),
+    let mut report = FileReport {
+        result: RunResult {
+            coverage: Coverage::Complete,
+            findings: Vec::new(),
+        },
+        unsupported_lines: Vec::new(),
     };
+    let result = &mut report.result;
     let operations = match parse_operations(path, sql) {
         Ok(operations) => operations,
         Err(ParseError::Syntax) => {
@@ -36,7 +56,7 @@ pub fn analyze(
                 "This file contains invalid PostgreSQL syntax.",
                 "Check statement delimiters, quoting and PostgreSQL 17 syntax.",
             ));
-            return Ok(result);
+            return Ok(report);
         }
         Err(error) => return Err(error),
     };
@@ -47,6 +67,9 @@ pub fn analyze(
             OperationKind::CreateTable { .. } | OperationKind::AddColumn { .. } => continue,
             OperationKind::Unsupported => {
                 result.coverage = Coverage::Incomplete;
+                if report.unsupported_lines.last() != Some(&line) {
+                    report.unsupported_lines.push(line);
+                }
                 continue;
             }
             OperationKind::DropTable { table } => (
@@ -102,7 +125,7 @@ pub fn analyze(
         ));
     }
     result.findings.sort_by_key(|f| (f.primary.line, f.code));
-    Ok(result)
+    Ok(report)
 }
 
 fn finding(

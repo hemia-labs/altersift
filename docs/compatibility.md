@@ -15,8 +15,10 @@ Install the [native build prerequisites](../README.md#development) before
 building any CLI target. Run `cargo test --locked -p altersift-parser` to
 test the workspace parser against the billing files, PostgreSQL 17
 `MERGE` and `JSON_TABLE` syntax, statement boundaries and invalid input.
-The tests parse SQL without executing it. The pending `lint` command reports
-the linked grammar version even when the requested file does not exist.
+The tests parse SQL without executing it. Run
+`cargo test --locked -p altersift-cli --test lint` to check local files with
+external tools off PATH. The CLI reports the linked grammar and distinguishes
+syntax errors (exit `1`) from unsupported operations (exit `2`).
 
 To repeat the standalone [F0 probe](../scripts/check-pg-query.sh), run
 

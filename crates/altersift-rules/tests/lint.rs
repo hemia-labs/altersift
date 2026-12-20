@@ -1,6 +1,6 @@
 use altersift_core::{Coverage, Revision, RunResult, RunStatus, Severity};
 use altersift_parser::ParseError;
-use altersift_rules::lint::analyze;
+use altersift_rules::lint::{analyze, analyze_file};
 
 const FILE: &str = "db/migrations/0002_invoice_fields.up.sql";
 
@@ -173,4 +173,14 @@ fn incomplete_coverage_preserves_findings_on_both_sides_of_an_unknown_action() {
             ("S006", Severity::Warning, Some("t.b"), 1),
         ]
     );
+}
+
+#[test]
+fn coverage_gaps_point_to_distinct_statement_lines_without_exposing_sql() {
+    let sql = "SELECT 1; SELECT 2;\nDROP TABLE t;\n-- comment\nSELECT 'private_marker';";
+    let report = analyze_file(Revision::Head, FILE, sql).unwrap();
+    assert_eq!(report.unsupported_lines, [1, 4]);
+    assert_eq!(report.result, lint(sql));
+    assert_eq!(report.result.status(Severity::Error), RunStatus::Incomplete);
+    assert!(!format!("{report:?}").contains("private_marker"));
 }

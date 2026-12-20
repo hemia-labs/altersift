@@ -43,6 +43,8 @@ fn help_lists_commands_and_their_arguments() {
         assert_eq!(info(&["help", name]), command);
         if name == "lint" {
             assert!(command.contains("<FILE>"));
+            assert!(command.contains("without executing SQL"));
+            assert!(!command.contains("pending"));
         }
         for flag in ["--base", "--head", "--out-dir"] {
             assert_eq!(command.contains(flag), matches!(name, "diff" | "check"));
@@ -52,7 +54,7 @@ fn help_lists_commands_and_their_arguments() {
 }
 
 #[test]
-fn pending_lint_reports_incomplete_without_writing_files() {
+fn lint_reports_every_missing_input_without_writing_files() {
     let dir = std::env::temp_dir().join(format!("altersift-cli-{}", process::id()));
     fs::create_dir(&dir).unwrap();
     let cases: &[&[&str]] = &[&["lint", "one.sql"], &["lint", "one.sql", "two.sql"]];
@@ -64,12 +66,13 @@ fn pending_lint_reports_incomplete_without_writing_files() {
                 .lines()
                 .any(|line| line == "PostgreSQL grammar: 170004")
         );
-        assert!(
-            error.contains(&format!("'altersift {}' is not implemented", args[0])),
-            "{error}"
-        );
+        for file in &args[1..] {
+            assert!(error.contains(&format!("{file}: incomplete")), "{error}");
+        }
+        assert!(!error.contains("not implemented"));
+        assert!(!error.contains("S001"));
     }
-    fs::remove_dir(dir).expect("pending commands must leave the directory empty");
+    fs::remove_dir(dir).expect("lint must leave the directory empty");
 }
 
 #[test]

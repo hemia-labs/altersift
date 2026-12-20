@@ -3,6 +3,8 @@ mod contracts;
 mod git;
 mod init;
 mod inputs;
+mod lint;
+mod local;
 mod migrations;
 
 #[cfg(test)]
@@ -24,7 +26,7 @@ use inputs::{Inputs, Mode};
     arg_required_else_help = true,
     args_conflicts_with_subcommands = true,
     override_usage = "altersift <COMMAND> [ARGS]...\n       altersift --help\n       altersift --version",
-    after_help = "History violations exit with code 1. Incomplete checks exit with code 2."
+    after_help = "Lint errors and history violations exit with code 1. Incomplete checks exit with code 2."
 )]
 struct Cli {
     /// Print version
@@ -40,9 +42,12 @@ struct Cli {
 enum Command {
     /// Create altersift.yml or validate an existing file without changing it
     Init,
-    /// Check local SQL files without Docker (pending)
+    /// Check local PostgreSQL 17 migrations without executing SQL or using Docker
+    #[command(
+        after_help = "Warnings pass. Syntax errors and destructive changes exit with 1. Unsupported operations or unreadable files exit with 2."
+    )]
     Lint {
-        /// SQL migration files to check
+        /// Local UTF-8 SQL files, up to 1 MiB each
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
     },
@@ -92,14 +97,7 @@ fn main() -> ExitCode {
                 RunStatus::Incomplete
             }
         },
-        Some(Command::Lint { .. }) => {
-            // Report the linked grammar without reading files until lint is implemented.
-            match altersift_parser::parse("") {
-                Ok(parsed) => eprintln!("PostgreSQL grammar: {}", parsed.grammar_version()),
-                Err(error) => eprintln!("error: {error}"),
-            }
-            pending("lint")
-        }
+        Some(Command::Lint { files }) => lint::run(files),
         Some(Command::Diff(comparison)) => compare(Mode::Diff, comparison),
         Some(Command::Check { comparison, .. }) => compare(Mode::Check, comparison),
         None => RunStatus::Incomplete,

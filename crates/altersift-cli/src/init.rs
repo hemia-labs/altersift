@@ -1,18 +1,17 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 
 use crate::config::{self, invalid};
+use crate::local;
 
 const CONFIG: &str = "altersift.yml";
 const EXAMPLE: &str = include_str!("altersift.example.yml");
 
 pub fn run() -> io::Result<&'static str> {
-    match fs::symlink_metadata(CONFIG) {
-        Ok(metadata) if metadata.is_symlink() => Err(invalid("refusing to follow a symlink")),
-        Ok(metadata) if !metadata.is_file() => Err(invalid("expected a regular file")),
-        Ok(_) => {
-            validate(&read_config()?)?;
+    match local::read_utf8(Path::new(CONFIG)) {
+        Ok(text) => {
+            validate(&text)?;
             Ok("Validated altersift.yml. The existing file is unchanged.")
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -23,24 +22,6 @@ pub fn run() -> io::Result<&'static str> {
         }
         Err(error) => Err(error),
     }
-}
-
-fn read_config() -> io::Result<String> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(CONFIG)?;
-    if !file.metadata()?.is_file() {
-        return Err(invalid("expected a regular file"));
-    }
-    let mut text = String::new();
-    file.take(config::MAX_BYTES as u64 + 1)
-        .read_to_string(&mut text)?;
-    Ok(text)
 }
 
 fn validate(text: &str) -> io::Result<()> {
