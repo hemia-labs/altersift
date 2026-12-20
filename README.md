@@ -30,9 +30,9 @@ can run migrations and test deployed queries against PostgreSQL.
 
 ## Try the billing example
 
-From the repository root, build with [rustup](https://rustup.rs/) and a native
-linker. The demo also needs Git. It runs locally without Docker, a database
-or credentials.
+Install [rustup](https://rustup.rs/), Git and the [native build tools](#development).
+Run the following from the repository root. The demo runs locally without
+Docker, a database or credentials.
 
 ```sh
 cargo build --locked -p altersift-cli --bin altersift
@@ -73,8 +73,9 @@ This time there are zero new migrations and two queries in each revision.
 
 ## Install from source
 
-To use this development build outside the checkout, run these commands from
-the repository root with [rustup](https://rustup.rs/) and a native linker.
+To use this development build outside the checkout, install
+[rustup](https://rustup.rs/) and the [native build tools](#development).
+Then run these commands from the repository root.
 
 ```sh
 cargo install --locked --path crates/altersift-cli
@@ -111,7 +112,7 @@ altersift check --base deployed --head HEAD
 | `init` | Creates the configuration or validates the existing file without rewriting it. |
 | `diff` | Checks migration history and lists new versions. Schema comparison is pending. |
 | `check` | Performs the history checks and collects query files separately for each commit. SQL validation is pending. |
-| `lint` | Accepts file arguments and exits with `2`. Local SQL analysis is pending. |
+| `lint` | Reports the linked PostgreSQL grammar and exits with `2`. It does not read the supplied files yet. |
 
 Both comparisons resolve the revisions to commit IDs and read committed files.
 They leave the branch, index and working tree unchanged. If a commit is missing
@@ -154,15 +155,16 @@ of the original Git bytes. Changes to line endings count as edits.
 
 ## Development
 
-Run `./scripts/ci.sh` to check formatting, run Clippy, test the workspace with
-Rust [1.96.1](rust-toolchain.toml) and 1.88.0 using the same [lockfile](Cargo.lock),
-and build the CLI.
-
-The [parser probe](scripts/check-pg-query.sh) tests PostgreSQL 17 syntax
-separately from the CLI. It requires a C compiler, system headers, a linker,
-`ar` and a shared `libclang`. Use Xcode on macOS or `build-essential` and
+The CLI builds the [PostgreSQL parser](crates/altersift-parser) from source.
+It requires a C compiler, system headers, a linker, `ar` and a shared
+`libclang`. Use Xcode on macOS or `build-essential` and
 `libclang-dev` on Debian. For Debian x86_64 under QEMU on arm64, also install
-`protobuf-compiler` and check `protoc --version`. See the
+`protobuf-compiler` and check `protoc --version`.
+
+Run `cargo test --locked -p altersift-parser` to check PostgreSQL 17 syntax
+without starting a server. Run `./scripts/ci.sh` to check formatting, run
+Clippy, test the workspace with Rust [1.96.1](rust-toolchain.toml) and 1.88.0
+using the same [lockfile](Cargo.lock), and build the CLI. See the
 [compatibility matrix](docs/compatibility.md) and
 [local packaging instructions](docs/releases.md) for the optional checks.
 

@@ -92,7 +92,14 @@ fn main() -> ExitCode {
                 RunStatus::Incomplete
             }
         },
-        Some(Command::Lint { .. }) => pending("lint"),
+        Some(Command::Lint { .. }) => {
+            // Report the linked grammar without reading files until lint is implemented.
+            match altersift_parser::parse("") {
+                Ok(parsed) => eprintln!("PostgreSQL grammar: {}", parsed.grammar_version()),
+                Err(error) => eprintln!("error: {error}"),
+            }
+            pending("lint")
+        }
         Some(Command::Diff(comparison)) => compare(Mode::Diff, comparison),
         Some(Command::Check { comparison, .. }) => compare(Mode::Check, comparison),
         None => RunStatus::Incomplete,

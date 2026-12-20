@@ -60,6 +60,11 @@ fn pending_lint_reports_incomplete_without_writing_files() {
         let output = altersift().current_dir(&dir).args(*args).output().unwrap();
         let error = incomplete(output);
         assert!(
+            error
+                .lines()
+                .any(|line| line == "PostgreSQL grammar: 170004")
+        );
+        assert!(
             error.contains(&format!("'altersift {}' is not implemented", args[0])),
             "{error}"
         );

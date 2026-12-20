@@ -1,6 +1,6 @@
 # Compatibility matrix
 
-F1.1 covers the CLI workspace. F0.8 covers the separate parser probe.
+The CLI workspace includes the native PostgreSQL parser as of F3.1.
 Repeat the build and runtime checks with the actual release artifacts before
 publishing a supported platform list.
 
@@ -11,8 +11,14 @@ Run `./scripts/ci.sh` to test the committed [lockfile](../Cargo.lock) with
 both [Rust 1.96.1](../rust-toolchain.toml) and the minimum **1.88.0**.
 The pinned compiler handles formatting, Clippy and the final build.
 
-To test the parser probe separately, install its
-[native build prerequisites](../README.md#development) and run the following.
+Install the [native build prerequisites](../README.md#development) before
+building any CLI target. Run `cargo test --locked -p altersift-parser` to
+test the workspace parser against the billing files, PostgreSQL 17
+`MERGE` and `JSON_TABLE` syntax, statement boundaries and invalid input.
+The tests parse SQL without executing it. The pending `lint` command reports
+the linked grammar version even when the requested file does not exist.
+
+To repeat the standalone [F0 probe](../scripts/check-pg-query.sh), run
 
 ```sh
 rustup toolchain install 1.88.0 --profile minimal
@@ -37,6 +43,10 @@ minimum. The build dependency chain is `pg_query → bindgen → which → home`
 | `aarch64-apple-darwin` | macOS 26.7.3, Xcode 26.6, Apple Clang 21 and SDK 26.5 | macOS 26.7.3, Apple silicon, empty environment with tools off PATH |
 
 The Linux parser probe used QEMU on arm64. macOS ran natively on the build host.
+The F3.1 CLI was also built on macOS arm64 and Debian 12 x86_64 under
+emulation. Both binaries reported grammar `170004` with the development
+tools off PATH. The Linux runtime check used a separate Debian slim container.
+
 The [CI runners](../.github/workflows/ci.yml) test the workspace on Ubuntu
 24.04 x86_64 and macOS 15 arm64. A runner version alone does not establish
 the oldest OS that can run a release.
