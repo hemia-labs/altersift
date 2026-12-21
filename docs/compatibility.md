@@ -87,6 +87,11 @@ as incomplete coverage.
 
 ### Live server check
 
+The separate `cargo test --locked -p altersift-cli --test startup` suite
+uses a private Unix socket to simulate Docker failures. It checks recovery
+by container ID after a failed start, refusal to remove a foreign container,
+and cancellation between file transfers. It does not require Docker.
+
 On an isolated machine with the Docker CLI and Testcontainers using the
 same local engine, run the opt-in integration tests.
 

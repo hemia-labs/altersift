@@ -206,6 +206,10 @@ SIGTERM or expiry, it stops scheduling files and removes the container,
 terminating any active SQL session. An in-flight Docker request, including
 image download or startup, can delay cancellation.
 
+AlterSift waits for the container to start before copying files. It checks
+for cancellation between transfers. If startup fails after Docker creates
+the container, AlterSift checks its per-run label before removing it by ID.
+
 The CLI waits up to 10 seconds for Docker to confirm removal of the
 container and its anonymous volume, even if the run has timed out. A failed
 or unconfirmed cleanup exits with `2` and preserves any confirmed `M001`.

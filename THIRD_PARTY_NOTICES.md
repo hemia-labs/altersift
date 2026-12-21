@@ -159,7 +159,9 @@ authorization of the copyright holder.
 
 The CLI uses `signal-hook`, `testcontainers` with `blocking` and
 `testcontainers-modules` with `postgres`. All three disable default features.
-The build excludes the optional C helper in `signal-hook` for extended
+The sandbox uses `getrandom` for per-run identifiers and `tokio` with
+`astral-tokio-tar` to transfer files through the Testcontainers Docker
+client. The build excludes the optional C helper in `signal-hook` for extended
 signal information. Docker obtains the pinned server image separately.
 The CLI does not bundle PostgreSQL server binaries.
 The lists below cover the locked sandbox dependency trees, including build

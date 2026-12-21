@@ -2,6 +2,7 @@
 
 mod script;
 mod session;
+mod startup;
 
 pub use script::SqlFile;
 pub use session::{SessionSettings, SettingsError};
@@ -11,7 +12,6 @@ use std::{sync::mpsc, thread, time::Duration};
 use testcontainers::{
     Container, ContainerRequest, ImageExt,
     core::{ExecCommand, SyncExecResult},
-    runners::SyncRunner,
 };
 use testcontainers_modules::postgres::Postgres;
 use thiserror::Error;
@@ -32,6 +32,8 @@ pub enum SandboxError {
     DockerHost,
     #[error("cannot start temporary PostgreSQL 17. Check local Docker and the pinned image.")]
     Start,
+    #[error("cannot stage files in temporary PostgreSQL")]
+    Stage,
     #[error("cannot read the temporary PostgreSQL server version")]
     Version,
     #[error("expected PostgreSQL 17, got server_version_num {0}")]
@@ -67,14 +69,6 @@ fn postgres() -> ContainerRequest<Postgres> {
         .with_cap_drop("ALL")
         .with_security_opt("no-new-privileges")
         .with_cmd(["-c", "listen_addresses=", "-c", "timezone=UTC"])
-        .with_copy_to(
-            "/tmp/provision.sql",
-            include_bytes!("provision.sql").to_vec(),
-        )
-        .with_copy_to(
-            "/tmp/privileges.sql",
-            include_bytes!("privileges.sql").to_vec(),
-        )
         .with_host_config_modifier(|host| {
             host.network_mode = Some("none".into());
             host.publish_all_ports = Some(false);
@@ -128,14 +122,9 @@ impl Sandbox {
         {
             return Err(SandboxError::DockerHost);
         }
-        let mut request = postgres();
-        for (index, file) in files.into_iter().enumerate() {
-            check_run()?;
-            request = request.with_copy_to(format!("/tmp/input-{index}.sql"), file.script());
-        }
+        let request = postgres();
         let image = request.descriptor();
-        check_run()?;
-        let container = request.start().map_err(|_| SandboxError::Start)?;
+        let container = startup::start(request, files, &check_run)?;
         match provision(&container, settings, &check_run) {
             Ok(version_num) => Ok(Self {
                 container,
@@ -181,10 +170,12 @@ impl Sandbox {
     }
 }
 
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+
 // Docker force-removes the owned container and its anonymous volumes. Give
 // that request its own budget even when the comparison has already expired.
 fn remove(container: Container<Postgres>) -> Result<(), SandboxError> {
-    cleanup(Duration::from_secs(10), move || container.rm().is_ok())
+    cleanup(CLEANUP_TIMEOUT, move || container.rm().is_ok())
 }
 
 fn cleanup(

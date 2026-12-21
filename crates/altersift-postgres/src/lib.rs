@@ -114,7 +114,7 @@ fn operational(sqlstate: &str) -> bool {
 }
 
 /// The caller supplies the validated history and its new suffix in numeric
-/// order. All files must be staged before the isolated container starts.
+/// order. Validate all files before startup and stage them before replay.
 pub fn load_base(
     settings: &SessionSettings,
     migrations: &[Vec<u8>],
