@@ -44,6 +44,46 @@ jobs:
       - name: Check workspace with pinned Rust and test with Rust 1.88.0
         run: ./scripts/ci.sh
 
+  postgres:
+    name: PostgreSQL 17 integration
+    # Execute only synthetic SQL on a disposable runner for trusted revisions.
+    if: >-
+      github.repository == 'hemia-labs/altersift' &&
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
+        (github.event_name == 'pull_request' &&
+         github.event.pull_request.head.repo.full_name == github.repository &&
+         github.event.pull_request.user.type == 'User' &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install libclang for the PostgreSQL parser
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libclang-dev
+      - name: Check Docker and record initial volumes
+        id: engine
+        shell: bash
+        run: |
+          docker version --format '{{.Server.Version}}'
+          docker volume ls -q | sort > "$RUNNER_TEMP/volumes.before"
+      - name: Test migrations, permissions and cancellation
+        run: cargo test --locked -p altersift-cli --test postgres -- --ignored --test-threads=3
+      - name: Verify container and volume cleanup
+        if: always() && steps.engine.outcome == 'success'
+        shell: bash
+        run: |
+          docker ps -aq --filter label=org.altersift.sandbox=postgres > "$RUNNER_TEMP/sandboxes.after"
+          test ! -s "$RUNNER_TEMP/sandboxes.after"
+          docker volume ls -q | sort > "$RUNNER_TEMP/volumes.after"
+          cmp "$RUNNER_TEMP/volumes.before" "$RUNNER_TEMP/volumes.after"
+
   fork-lint:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     name: External PR · check diff only

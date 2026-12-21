@@ -51,6 +51,7 @@ result and any gaps. Use only synthetic fixtures and disposable resources.
 | Documentation | Follow the edited steps from a clean checkout and check relative links. |
 | Packaging | Run `python3 -B -m unittest discover -s tests -v` and follow the [local rehearsal](docs/releases.md#rehearse-the-package-locally). |
 | Rust or build tooling | Install rustup and the [native build tools](README.md#development), then run `./scripts/ci.sh`. |
+| PostgreSQL execution or sandbox | On a trusted revision, run the [live server check](docs/compatibility.md#live-server-check) separately with local Docker. |
 | SQL parser or its dependencies | Run `cargo test --locked -p altersift-parser` and the [two-compiler check](docs/compatibility.md#rust). |
 | Static SQL rules | Run `cargo test --locked -p altersift-rules --test lint`. Cover a case that triggers the rule and a similar one that does not. |
 

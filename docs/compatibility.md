@@ -92,11 +92,18 @@ uses a private Unix socket to simulate Docker failures. It checks recovery
 by container ID after a failed start, refusal to remove a foreign container,
 and cancellation between file transfers. It does not require Docker.
 
-On an isolated machine with the Docker CLI and Testcontainers using the
-same local engine, run the opt-in integration tests.
+The separate PostgreSQL job in [CI](../.github/workflows/ci.yml) runs on
+Ubuntu for pushes to `main`, manual branch runs and same-repository pull
+requests from human owners, members and collaborators in `hemia-labs/altersift`.
+It checks for leftover containers and volumes even after a test failure.
+Fork pull requests do not run Docker. Dispatch a branch run only after
+reviewing and trusting the revision.
+
+To repeat the integration tests locally, use a disposable machine with
+the Docker CLI and Testcontainers connected to the same local engine.
 
 ```sh
-cargo test --locked -p altersift-cli --test postgres -- --ignored
+cargo test --locked -p altersift-cli --test postgres -- --ignored --test-threads=3
 ```
 
 The comparison test runs `diff` and `check` against two temporary commits. For each

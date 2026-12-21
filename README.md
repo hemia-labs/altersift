@@ -283,7 +283,9 @@ to check the [lint rules](crates/altersift-rules/src/lint.rs) through the CLI.
 
 Run `./scripts/ci.sh` to check formatting, run
 Clippy, test the workspace with Rust [1.96.1](rust-toolchain.toml) and 1.88.0
-using the same [lockfile](Cargo.lock), and build the CLI. See the
+using the same [lockfile](Cargo.lock), and build the CLI. The separate
+[PostgreSQL integration job](docs/compatibility.md#live-server-check)
+requires Docker and runs only on trusted revisions. See the
 [compatibility matrix](docs/compatibility.md) and
 [local packaging instructions](docs/releases.md) for the optional checks.
 
