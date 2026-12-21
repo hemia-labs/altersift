@@ -1,8 +1,9 @@
 use std::fs;
+use std::time::Duration;
 
 use altersift_core::{Coverage, Finding, Location, Revision, RunResult, RunStatus, Severity};
 
-use super::Scalar;
+use super::{Scalar, SessionSettings};
 use crate::inputs::{Inputs, Mode};
 use crate::support::Repo;
 
@@ -15,7 +16,10 @@ fn candidate_cannot_weaken_the_deployed_checks() {
     let strict = fs::read_to_string(&config)
         .unwrap()
         .replace("fail_on: error", "fail_on: warning")
-        .replace("db/", "./db//");
+        .replace("db/", "./db//")
+        .replace("[public]", "[billing, public]")
+        .replace("10s", "450ms")
+        .replace("2s", "100ms");
     fs::write(&config, &strict).unwrap();
     repo.commit("require warnings to block deployment");
 
@@ -23,6 +27,10 @@ fn candidate_cannot_weaken_the_deployed_checks() {
     let weaker = strict
         .replace("fail_on: warning", "fail_on: error")
         .replace("Q002: warning", "Q001: warning")
+        .replace("[billing, public]", "[other]")
+        .replace("450ms", "10s")
+        .replace("100ms", "2s")
+        .replace("120s", "1h")
         .replace("[billing, reporting]", "[]")
         .replace("./db//", "alternate/")
         .replace("invoice_count", "different_check")
@@ -44,6 +52,16 @@ fn candidate_cannot_weaken_the_deployed_checks() {
     assert_eq!(contracts.base.len(), 2);
     assert!(contracts.head.is_empty());
     let config = inputs.config;
+    assert_eq!(config.run_timeout, Duration::from_secs(120));
+    assert_eq!(
+        config.session,
+        SessionSettings::new(
+            &["billing".into(), "public".into()],
+            Duration::from_millis(450),
+            Duration::from_millis(100),
+        )
+        .unwrap()
+    );
     assert_eq!(config.policy.overrides["Q002"], "warning");
     assert_eq!(config.contracts.required_services, ["billing", "reporting"]);
     assert_eq!(config.contracts.directory, "./db//queries");
@@ -77,6 +95,8 @@ fn candidate_cannot_weaken_the_deployed_checks() {
     assert_eq!(result.status(config.failure_threshold()), RunStatus::Fail);
     let reversed = Inputs::load(&repo.0, "HEAD", "HEAD~1").unwrap();
     reversed.evidence(Mode::Check).unwrap();
+    assert_ne!(config.session, reversed.config.session);
+    assert_eq!(reversed.config.run_timeout, Duration::from_secs(3600));
     assert_eq!(
         result.status(reversed.config.failure_threshold()),
         RunStatus::Pass

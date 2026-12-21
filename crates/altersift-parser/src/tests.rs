@@ -157,3 +157,32 @@ fn unexpected_grammar_is_not_a_syntax_error() {
         Some(ParseError::UnsupportedGrammar(180000))
     );
 }
+
+#[test]
+fn line_comments_keep_byte_offsets_and_exclude_quoted_or_nested_markers() {
+    let prefix = "SELECT 'é -- ignored'; /* -- ignored */ ";
+    let sql = format!("{prefix}-- first\r\nSELECT $$\n-- ignored\n$$; -- last");
+    assert_eq!(
+        line_comments(&sql).unwrap(),
+        [
+            (prefix.len(), " first"),
+            (sql.rfind("-- last").unwrap(), " last")
+        ]
+    );
+}
+
+#[test]
+fn delta_locations_count_statements_instead_of_alter_actions_or_delimiters() {
+    let sql = concat!(
+        "-- leading;\r\n; ALTER TABLE t ADD a integer, ADD b text;\r\n",
+        "DO $$ BEGIN PERFORM ';'; END $$;\n",
+        "/* ; */ SELECT 1 / 0 -- no delimiter"
+    );
+    let (_, spans) = parse_statements(sql).unwrap();
+    assert_eq!(spans.iter().map(|s| s.line).collect::<Vec<_>>(), [2, 3, 4]);
+    assert_eq!(
+        &sql[spans[1].bytes.clone()],
+        "DO $$ BEGIN PERFORM ';'; END $$"
+    );
+    assert_eq!(&sql[spans[2].bytes.clone()], "SELECT 1 / 0");
+}

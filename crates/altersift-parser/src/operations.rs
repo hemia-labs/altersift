@@ -3,8 +3,7 @@ use std::path::Path;
 use pg_query::protobuf::{AlterTableType, ObjectType, RangeVar};
 use pg_query::{Node, NodeEnum as Ast};
 
-use crate::source::Source;
-use crate::{ParseError, SourceSpan, parse};
+use crate::{ParseError, SourceSpan, parse_statements};
 
 /// PostgreSQL identifiers in qualification order. A quoted dot stays inside
 /// its identifier. Unqualified names do not imply a particular search path.
@@ -60,12 +59,14 @@ pub enum OperationKind {
 /// Translate top-level statements in source order without reading the path.
 /// Multiple actions or targets in a statement share its source span.
 pub fn parse_operations(path: impl AsRef<Path>, sql: &str) -> Result<Vec<Operation>, ParseError> {
-    let parsed = parse(sql)?;
-    let scan = pg_query::scan(sql).map_err(|_| ParseError::InvalidTree)?;
-    let mut source = Source::new(path.as_ref(), sql, &scan.tokens);
+    let (parsed, spans) = parse_statements(sql)?;
     let mut operations = Vec::with_capacity(parsed.statement_count());
-    for raw in &parsed.tree.stmts {
-        let span = source.statement(raw)?;
+    for (raw, statement) in parsed.tree.stmts.iter().zip(spans) {
+        let span = SourceSpan {
+            path: path.as_ref().to_owned(),
+            bytes: statement.bytes,
+            line: statement.line,
+        };
         let stmt = raw.stmt.as_deref().ok_or(ParseError::InvalidTree)?;
         let mut emit = |kind| {
             operations.push(Operation {

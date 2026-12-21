@@ -1,0 +1,11 @@
+[package]
+name = "altersift-postgres"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+altersift-parser = { path = "../altersift-parser" }
+altersift-sandbox = { path = "../altersift-sandbox" }
+thiserror = "2"

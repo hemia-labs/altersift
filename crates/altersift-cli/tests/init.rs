@@ -172,6 +172,25 @@ fn rejects_nonlocal_paths_even_if_the_files_do_not_exist() {
 }
 
 #[test]
+fn validates_postgres_identifiers_and_millisecond_limits_without_docker() {
+    let project = Project::new();
+    for bad in [
+        "[]",
+        "[' ']",
+        &format!("[{}]", "é".repeat(32)),
+        r#"["bad\0name"]"#,
+    ] {
+        project.reject(&EXAMPLE.replace("[public]", bad), "postgres.search_path");
+    }
+    let valid = EXAMPLE
+        .replace("[public]", &format!("[{}, public]", "a".repeat(63)))
+        .replace("10s", "2147483647ms")
+        .replace("2s", "1ms");
+    fs::write(project.config(), valid).unwrap();
+    project.init(0);
+}
+
+#[test]
 fn rejects_invalid_timeouts_in_each_limit() {
     let project = Project::new();
     for (field, bad) in [
@@ -179,6 +198,8 @@ fn rejects_invalid_timeouts_in_each_limit() {
         ("statement_timeout: 10s", "-1s"),
         ("lock_timeout: 2s", "2weeks"),
         ("lock_timeout: 2s", "1.5s"),
+        ("lock_timeout: 2s", "2147483648ms"),
+        ("statement_timeout: 10s", "597h"),
         ("run_timeout: 120s", "18446744073709551615h"),
     ] {
         let name = field.split_once(':').unwrap().0;

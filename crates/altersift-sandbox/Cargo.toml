@@ -1,0 +1,15 @@
+[package]
+name = "altersift-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+astral-tokio-tar = "0.6"
+getrandom = "0.4"
+hex = "0.4"
+testcontainers = { version = "0.27", default-features = false, features = ["blocking"] }
+testcontainers-modules = { version = "0.15", default-features = false, features = ["postgres"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt"] }

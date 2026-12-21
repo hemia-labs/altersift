@@ -53,8 +53,8 @@ The [CI runners](../.github/workflows/ci.yml) test the workspace on Ubuntu
 24.04 x86_64 and macOS 15 arm64. A runner version alone does not establish
 the oldest OS that can run a release.
 
-The current CLI uses Git for `diff` and `check`. No command starts a database.
-The planned SQL comparisons will also require Docker and the image below.
+The CLI uses Git for `diff` and `check`. Comparisons that pass the input and
+history checks also require a local Docker Unix socket and the image below.
 Before release, test a clean installation and verify that `init` and `lint`
 can run without Rust, a C toolchain or Docker.
 
@@ -84,3 +84,88 @@ reported grammar 17.4 (`170004`). Check the same SQL corpus against both in
 F3–F4 before claiming SQL compatibility or updating either pin. Record the
 live server version and digest in the CLI sandbox. Treat a grammar mismatch
 as incomplete coverage.
+
+### Live server check
+
+The separate `cargo test --locked -p altersift-cli --test startup` suite
+uses a private Unix socket to simulate Docker failures. It checks recovery
+by container ID after a failed start, refusal to remove a foreign container,
+and cancellation between file transfers. It does not require Docker.
+
+The separate PostgreSQL job in [CI](../.github/workflows/ci.yml) runs on
+Ubuntu for pushes to `main`, manual branch runs and same-repository pull
+requests from human authors with write access to `hemia-labs/altersift`.
+For pull requests, a separate job checks the author's effective repository
+permission through the GitHub API before checking out any code for Docker.
+The public author association can hide organization membership. If the
+permission lookup fails, the access check fails and Docker stays disabled.
+The PostgreSQL job checks for leftover containers and volumes even after
+a test failure.
+Fork pull requests do not run Docker. Dispatch a branch run only after
+reviewing and trusting the revision.
+
+To repeat the integration tests locally, use a disposable machine with
+the Docker CLI and Testcontainers connected to the same local engine.
+
+```sh
+cargo test --locked -p altersift-cli --test postgres -- --ignored --test-threads=3
+```
+
+The comparison test runs `diff` and `check` against two temporary commits. For each
+command, Testcontainers waits for the server to start. The CLI runs
+`SHOW server_version_num` via the image's own `psql` on the container's
+Unix socket. The expected value is `170012`. The reported digest identifies
+the multi-platform index used to create the container. The container has
+no external network, published ports or host mounts. Each command still
+exits with `2` while schema and query checks are pending.
+
+The isolation test inspects the container and exercises logins on both
+`baseline` and `candidate`. The container runs as the `postgres` OS user
+with one CPU, 512 MiB of memory and a limit of 128 processes. It drops
+all Linux capabilities and disallows privilege escalation.
+
+| PostgreSQL login | Scope |
+| --- | --- |
+| `postgres` | Runs the bundled provisioning scripts and owns both databases. |
+| `altersift_migrator` | Creates schemas, permanent and temporary tables, and data. Cannot create roles or databases. |
+| `altersift_reader` | Reads tables created by the migrator. Defaults to read-only transactions and lacks write and temporary table privileges. |
+
+The test creates synthetic objects with the migration login. It verifies
+that switching to a read-write transaction still leaves the reader unable
+to modify them. A slow statement and a blocked read exercise the two
+PostgreSQL timeouts independently.
+
+The billing test loads the deployed migration and fixture into both databases.
+The reader checks column order, names, types, nullability and a count of one
+invoice in each. After the new migrations, only `candidate` has the renamed
+column, the widened total and a valid index built concurrently. The comparison
+test checks numeric order using committed migrations and the base fixture
+even when the working tree and the candidate fixture differ.
+
+The failure tests check that a concurrent index needs the autocommit
+directive and that a failed transactional file leaves earlier files committed
+and later files untouched. They also exercise migration and fixture errors
+without exposing SQL in CLI output.
+
+The migration diagnostic test forces a duplicate key in statement 2 of
+the second new file. Both commands must report a single `M001` with
+SQLSTATE `23505` and the original line, even with CRLF, a notice and a
+function body containing semicolons. Other tests distinguish a deferred
+constraint error at `COMMIT` from a statement timeout (`57014`, exit `2`).
+
+The replay test runs the same file as a new migration, a deployed migration
+and a fixture. A session setting changes how the next statement parses a
+string literal. A check constraint verifies the resulting length.
+
+The pinned image runs each statement through `psql` with
+`VERBOSITY=sqlstate`. The client emits a separate failure marker for
+the statement or commit. Missing or malformed diagnostics leave coverage
+incomplete. Repeat these tests before updating the image.
+
+The success and rollback tests check `pg_stat_activity` for remaining client
+sessions before removing the sandbox. On Unix the cancellation test waits
+for an active PostgreSQL sleep in the test process's own container. It
+sends SIGINT during a new migration, sends SIGTERM during fixture replay
+and lets the base revision's run timeout expire during a separate migration.
+Each run must exit with `2` before the statement finishes. The test checks
+that both the container ID and its anonymous volume have disappeared.

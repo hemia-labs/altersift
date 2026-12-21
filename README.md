@@ -26,14 +26,16 @@ AlterSift is a Rust CLI that checks local PostgreSQL migrations for syntax
 errors and risky changes. It can also compare two Git commits to flag changes
 to deployed migrations, list new versions and collect SQL queries by service.
 
-**In development.** Git comparisons with valid history exit with `2`
-(incomplete) until AlterSift can run migrations and test deployed queries
-against PostgreSQL.
+**In development.** Git comparisons load the deployed migrations and synthetic
+data into two temporary PostgreSQL databases and apply new migrations to
+`candidate`. A confirmed migration failure blocks the comparison. Successful
+migrations still leave the comparison incomplete until schema and query
+checks are available.
 
 ## Try the billing example
 
 Install [rustup](https://rustup.rs/), Git and the [native build tools](#development).
-Run the following from the repository root. The demo runs locally without
+Run the following from the repository root. These first steps run without
 Docker, a database or credentials.
 
 ```sh
@@ -49,8 +51,9 @@ and leaves it unchanged. `lint` warns about renaming `customer_name` on line 1
 (`S005`) and changing the type of `total_cents` on line 2 (`S006`). Both
 commands exit with `0`.
 
-To compare revisions, create a temporary Git repository with the deployed
-version tagged as `v1.0.0`.
+To compare revisions, start Docker locally and create a temporary Git
+repository with the deployed version tagged as `v1.0.0`. Docker may need to
+download the [pinned PostgreSQL image](docs/compatibility.md#postgresql-17).
 
 ```sh
 demo="$(mktemp -d)/billing"
@@ -68,6 +71,10 @@ The command exits with `2`. Selected lines from stderr show what it collected.
 New up migrations: 1
 New migration version: 2
 Query contracts: --base 2 --head 2
+PostgreSQL 17.12 (server_version_num 170012), image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+Verified migration and read-only sessions in baseline and candidate.
+Applied --base migrations and fixture to baseline and candidate.
+New migrations applied to candidate: 1
 error: 'altersift check' is not implemented in full. SQL checks are pending.
 ```
 
@@ -137,8 +144,10 @@ positive integers with units such as `500ms`, `10s`, `2m` or `1h`.
 
 Choose a trusted commit or tag for `--base`, typically the deployed version.
 Commit the configuration and synthetic fixture there. For `check`, include
-the deployed service queries too. If that tag is named `deployed`, run
-either command from the project root.
+the deployed service queries too. Both commands execute migration SQL from
+`--head`. Run them only with trusted revisions in a disposable environment.
+Use isolated `lint` for untrusted changes. If the base tag is named
+`deployed`, run either command from the project root.
 
 ```sh
 altersift diff --base deployed --head HEAD
@@ -148,13 +157,68 @@ altersift check --base deployed --head HEAD
 | Command | Current behavior |
 | --- | --- |
 | `init` | Creates the configuration or validates the existing file without rewriting it. |
-| `diff` | Checks migration history and lists new versions. Schema comparison is pending. |
-| `check` | Performs the history checks and collects query files separately for each commit. SQL validation is pending. |
+| `diff` | Checks migration history, loads both databases and applies new migrations only to `candidate`. Schema comparison is pending. |
+| `check` | Also collects query files separately for each commit. Query validation is pending. |
 | `lint` | Checks the supplied local files for syntax errors and risky operations. |
 
 Both comparisons resolve the revisions to commit IDs and read committed files.
 They leave the branch, index and working tree unchanged. If a commit is missing
 from a shallow clone, fetch the required history before retrying.
+
+After history and input checks pass, each comparison starts a fresh PostgreSQL
+17 container through a local Docker Unix socket. AlterSift creates two empty
+databases, `baseline` and `candidate`, and verifies separate migration and
+read-only sessions in each. The migration login applies the up migrations
+from `--base` in numeric order, then loads the synthetic fixture from that
+same commit. It then applies the new up migrations from `--head` to
+`candidate` in numeric order. With no new migrations, both databases
+remain at the deployed version.
+
+The migration login sends one statement at a time in a fresh session per
+file. Deployed migrations, the fixture and new migrations follow the same
+execution order within each file. Each file runs in its own transaction by
+default. A failure rolls back that file and stops the run. The migration
+login can use temporary tables within a file. They do not survive the
+session. The reader cannot create temporary tables.
+For an operation that requires autocommit,
+put the following directive on the first line of a dedicated migration
+with exactly one SQL statement. Configure your deployment tool to run
+that file in autocommit mode too.
+
+```sql
+-- altersift:transaction=off
+CREATE INDEX CONCURRENTLY invoices_total_idx ON public.invoices (total_cents);
+```
+
+The directive applies only to that migration, including when replayed from
+the deployed history. The fixture always runs in its own transaction.
+
+Supply direct UTF-8 SQL. Client commands, explicit transaction control and
+`COPY` streams are unsupported. A failure to load the deployed migrations
+or fixture stops the comparison with code `2`. AlterSift removes the
+container after the run and reports the server version and image digest
+on success. It accepts no database URL.
+If Docker or the pinned image is unavailable, the command exits with `2`.
+
+Both databases use UTC and the base commit's `postgres.search_path`.
+List schema names individually, with up to 63 UTF-8 bytes per name.
+`limits.statement_timeout` and `limits.lock_timeout` set the PostgreSQL
+session defaults. Each must fit in 1 to 2,147,483,647 milliseconds.
+
+During a comparison, the CLI checks `limits.run_timeout` before starting
+Docker, while waiting for each `psql` session and after cleanup. On SIGINT,
+SIGTERM or expiry, it stops scheduling files and removes the container,
+terminating any active SQL session. An in-flight Docker request, including
+image download or startup, can delay cancellation.
+
+AlterSift waits for the container to start before copying files. It checks
+for cancellation between transfers. If startup fails after Docker creates
+the container, AlterSift checks its per-run label before removing it by ID.
+
+The CLI waits up to 10 seconds for Docker to confirm removal of the
+container and its anonymous volume, even if the run has timed out. A failed
+or unconfirmed cleanup exits with `2` and preserves any confirmed `M001`.
+In that case, check the local Docker engine for leftover resources.
 
 ### Input files
 
@@ -183,12 +247,26 @@ of the original Git bytes. Changes to line endings count as edits.
 | `H001` | A deployed migration changed, moved or disappeared. | Restore its original path and contents. Put corrections in a new migration. |
 | `H002` | A version repeats in either commit, or a new version precedes a deployed one. | Give each new migration a unique version above the deployed maximum. |
 
+### Migration failures
+
+When PostgreSQL rejects a new migration, AlterSift stops at the first
+failure and reports `M001` with the SQLSTATE, the committed path in
+`--head`, the starting line and the one-based statement number within that
+file. A deferred constraint can fail at `COMMIT`. In that case the diagnostic
+identifies the file and `COMMIT` without guessing which statement caused it.
+The CLI omits SQL text, row values and server messages.
+
+Both commands mark schema comparison as skipped. `check` also marks query
+validation and invariant checks as skipped. These dependent steps leave the
+blocking exit code at `1`. An independent failure such as a cleanup error
+takes priority and returns `2` while preserving the finding.
+
 ### Exit codes
 
 | Code | Meaning today |
 | --- | --- |
 | `0` | Lint completed without errors. Successful initialization, configuration validation, help and version output also return `0`. |
-| `1` | A lint error or history violation blocks the review and all required inputs are available. |
+| `1` | A lint error, history violation or confirmed SQL failure in a new migration blocks the review. |
 | `2` | Invalid arguments, unavailable inputs, unsupported operations, a timeout or pending checks. Incomplete coverage takes priority over `1` and preserves existing findings. |
 
 ## Development
@@ -205,7 +283,9 @@ to check the [lint rules](crates/altersift-rules/src/lint.rs) through the CLI.
 
 Run `./scripts/ci.sh` to check formatting, run
 Clippy, test the workspace with Rust [1.96.1](rust-toolchain.toml) and 1.88.0
-using the same [lockfile](Cargo.lock), and build the CLI. See the
+using the same [lockfile](Cargo.lock), and build the CLI. The separate
+[PostgreSQL integration job](docs/compatibility.md#live-server-check)
+requires Docker and runs only on trusted revisions. See the
 [compatibility matrix](docs/compatibility.md) and
 [local packaging instructions](docs/releases.md) for the optional checks.
 

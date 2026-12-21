@@ -6,7 +6,7 @@ mod operations;
 mod source;
 
 pub use operations::{Operation, OperationKind, QualifiedName, parse_operations};
-pub use source::SourceSpan;
+pub use source::{SourceSpan, StatementSpan};
 
 #[cfg(test)]
 mod tests;
@@ -45,6 +45,37 @@ impl ParsedSql {
     pub fn statement_count(&self) -> usize {
         self.tree.stmts.len()
     }
+
+    /// A file managed as one transaction cannot take over the transaction
+    /// or require a separate data stream on the client connection.
+    pub fn requires_transaction_control_or_copy_stream(&self) -> bool {
+        use pg_query::NodeEnum;
+        self.tree.stmts.iter().any(|raw| {
+            match raw.stmt.as_deref().and_then(|stmt| stmt.node.as_ref()) {
+                Some(NodeEnum::TransactionStmt(_)) | None => true,
+                Some(NodeEnum::CopyStmt(copy)) => copy.filename.is_empty(),
+                _ => false,
+            }
+        })
+    }
+}
+
+/// Return line comment bodies and the byte offsets of their `--` prefixes.
+/// Skip quoted text and block comments, including multi-line SQL bodies.
+pub fn line_comments(sql: &str) -> Result<Vec<(usize, &str)>, ParseError> {
+    let scan = pg_query::scan(sql).map_err(|_| ParseError::InvalidTree)?;
+    scan.tokens
+        .iter()
+        .filter(|token| token.token() == pg_query::protobuf::Token::SqlComment)
+        .map(|token| {
+            let start = token.start as usize;
+            let comment = sql
+                .get(start..token.end as usize)
+                .ok_or(ParseError::InvalidTree)?;
+            let body = comment.strip_prefix("--").ok_or(ParseError::InvalidTree)?;
+            Ok((start, body))
+        })
+        .collect()
 }
 
 /// Parse a complete input. A syntax error invalidates the whole batch.
@@ -57,4 +88,19 @@ pub fn parse(sql: &str) -> Result<ParsedSql, ParseError> {
         })?
         .protobuf;
     ParsedSql::new(tree)
+}
+
+/// Keep statement boundaries from the same parse as the batch validation.
+/// One statement can produce more than one migration operation.
+pub fn parse_statements(sql: &str) -> Result<(ParsedSql, Vec<StatementSpan>), ParseError> {
+    let parsed = parse(sql)?;
+    let scan = pg_query::scan(sql).map_err(|_| ParseError::InvalidTree)?;
+    let mut source = source::Source::new(sql, &scan.tokens);
+    let spans = parsed
+        .tree
+        .stmts
+        .iter()
+        .map(|raw| source.statement(raw))
+        .collect::<Result<_, _>>()?;
+    Ok((parsed, spans))
 }

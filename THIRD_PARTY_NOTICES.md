@@ -7,7 +7,7 @@ dependencies and the native code included in that build.
 
 ## CLI dependencies
 
-The F3.1 workspace uses `clap` with `std`, `derive`, `help`, `usage` and
+The workspace uses `clap` with `std`, `derive`, `help`, `usage` and
 `error-context`, `serde` with `derive`, `serde-saphyr` with `deserialize` only,
 `sha2` without default features for migration checksums and `libc` on Unix.
 The CLI links the [native parser](#postgresql-parser) through
@@ -153,6 +153,228 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+```
+
+## Temporary PostgreSQL sandbox
+
+The CLI uses `signal-hook`, `testcontainers` with `blocking` and
+`testcontainers-modules` with `postgres`. All three disable default features.
+The sandbox uses `getrandom` for per-run identifiers and `tokio` with
+`astral-tokio-tar` to transfer files through the Testcontainers Docker
+client. The build excludes the optional C helper in `signal-hook` for extended
+signal information. Docker obtains the pinned server image separately.
+The CLI does not bundle PostgreSQL server binaries.
+The lists below cover the locked sandbox dependency trees, including build
+dependencies, except for versions already listed elsewhere in this file.
+On these targets, `linux-raw-sys` and `openssl-probe` occur
+only on Linux. The Core Foundation and Security Framework crates occur only
+on macOS.
+
+### Apache-2.0
+
+The Apache License 2.0 in [LICENSE](LICENSE) applies to the following crates,
+including those for which we selected the Apache option.
+
+`anyhow 1.0.105`, `astral-tokio-tar 0.6.4`, `async-trait 0.1.92`,
+`atomic-waker 1.1.2`, `base64 0.22.1`, `base64 0.23.1`, `bitflags 2.13.2`,
+`bollard 0.20.2`, `bollard-buildkit-proto 0.7.0`,
+`bollard-stubs 1.52.1-rc.29.1.3`, `chacha20 0.10.2`, `core-foundation 0.10.1`,
+`core-foundation-sys 0.8.7`, `deranged 0.5.9`, `displaydoc 0.2.7`,
+`docker_credential 1.4.0`, `equivalent 1.0.3`, `errno 0.3.15`, `etcetera 0.11.0`,
+`ferroid 2.0.0`, `fnv 1.0.7`, `form_urlencoded 1.2.3`, `futures 0.3.34`,
+`futures-channel 0.3.34`, `futures-core 0.3.34`, `futures-executor 0.3.34`,
+`futures-io 0.3.34`, `futures-macro 0.3.34`, `futures-sink 0.3.34`,
+`futures-task 0.3.34`, `futures-util 0.3.34`, `getrandom 0.3.4`,
+`getrandom 0.4.4`, `hashbrown 0.17.2`, `hex 0.4.3`, `home 0.5.12`, `http 1.6.0`,
+`httparse 1.10.1`, `httpdate 1.0.4`, `hyper-rustls 0.27.11`,
+`hyper-timeout 0.5.2`, `ident_case 1.0.1`, `idna 1.1.0`, `idna_adapter 1.2.2`,
+`indexmap 2.15.0`, `itertools 0.14.0`, `linux-raw-sys 0.12.1`, `log 0.4.35`,
+`mime 0.3.18`, `num 0.4.3`, `num-bigint 0.4.8`, `num-complex 0.4.6`,
+`num-conv 0.2.2`, `num-integer 0.1.47`, `num-iter 0.1.46`, `num-rational 0.4.2`,
+`once_cell 1.21.4`, `openssl-probe 0.2.2`, `parse-display 0.9.1`,
+`parse-display-derive 0.9.1`, `percent-encoding 2.3.2`, `pin-project 1.2.0`,
+`pin-project-internal 1.2.0`, `pin-project-lite 0.2.19`, `portable-atomic 1.15.0`,
+`powerfmt 0.2.1`, `ppv-lite86 0.2.21`, `prost 0.14.6`, `prost-derive 0.14.6`,
+`prost-types 0.14.6`, `rand 0.10.5`, `rand 0.9.5`, `rand_chacha 0.9.0`,
+`rand_core 0.10.1`, `rand_core 0.9.5`, `regex 1.13.2`, `regex-automata 0.4.19`,
+`regex-syntax 0.8.12`, `rustc-hash 2.1.5`, `rustix 1.1.6`, `rustls 0.23.49`,
+`rustls-native-certs 0.8.5`, `rustls-pki-types 1.16.0`, `ryu 1.0.23`,
+`security-framework 3.7.0`, `security-framework-sys 2.17.0`, `serde_repr 0.1.21`,
+`serde_urlencoded 0.7.1`, `serde_with 3.25.0`, `serde_with_macros 3.25.0`,
+`signal-hook 0.4.6`, `signal-hook-registry 1.4.9`, `socket2 0.6.7`,
+`stable_deref_trait 1.2.1`, `structmeta 0.3.0`, `structmeta-derive 0.3.0`,
+`sync_wrapper 1.0.3`, `testcontainers 0.27.3`, `thiserror 2.0.21`,
+`thiserror-impl 2.0.21`, `time 0.3.55`, `time-core 0.1.9`, `tokio-rustls 0.26.6`,
+`ureq 3.6.0`, `ureq-proto 0.7.2`, `url 2.5.9`, `utf8-zero 0.8.1`,
+`utf8_iter 1.1.0`, `utf_types 1.0.0`, `xattr 1.7.0`, `zerocopy 0.8.66`,
+`zeroize 1.9.2`.
+
+Rand contributors retain their copyrights. Rand includes Rust project
+code under the same license options. The UTF iterator and types crates
+include Mozilla Foundation code and adaptations from the Rust project.
+
+### MIT
+
+The MIT terms under `pg_query` also apply to these
+crates. The additional BSD terms for `matchit` follow below.
+
+| Crate | Version | Copyright notice |
+| --- | --- | --- |
+| aho-corasick | 1.1.5 | Copyright (c) 2015 Andrew Gallant |
+| async-stream | 0.3.6 | Copyright (c) 2019 Carl Lerche · Copyright (c) 2018 David Tolnay |
+| async-stream-impl | 0.3.6 | Copyright (c) 2019 Carl Lerche · Copyright (c) 2018 David Tolnay |
+| axum | 0.8.9 | Copyright (c) 2019 axum Contributors |
+| axum-core | 0.5.6 | Copyright (c) 2019–2025 axum Contributors |
+| darling | 0.24.1 | Copyright (c) 2017 Ted Driggs |
+| darling_core | 0.24.1 | Copyright (c) 2017 Ted Driggs |
+| darling_macro | 0.24.1 | Copyright (c) 2017 Ted Driggs |
+| h2 | 0.4.21 | Copyright (c) 2017 h2 authors |
+| http-body | 1.1.0 | Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors |
+| http-body-util | 0.1.5 | Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors |
+| hyper | 1.13.1 | Copyright (c) 2014-2026 Sean McArthur |
+| hyper-util | 0.1.22 | Copyright (c) 2023-2025 Sean McArthur |
+| hyperlocal | 0.9.1 | Copyright (c) 2015-2020 Doug Tangren |
+| matchit | 0.8.4 | Copyright (c) 2022 Ibraheem Ahmed |
+| mio | 1.2.6 | Copyright (c) 2014 Carl Lerche and other MIO contributors |
+| slab | 0.4.12 | Copyright (c) 2019 Carl Lerche |
+| strsim | 0.11.1 | Copyright (c) 2015 Danny Guo · Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com> · Copyright (c) 2018 Akash Kurdekar |
+| synstructure | 0.14.0 | Copyright 2016 Nika Layzell |
+| testcontainers-modules | 0.15.0 | Copyright (c) 2023 testcontainers |
+| tokio | 1.54.2 | Copyright (c) Tokio Contributors |
+| tokio-macros | 2.7.2 | Copyright (c) 2019 Yoshua Wuyts · Copyright (c) Tokio Contributors |
+| tokio-stream | 0.1.19 | Copyright (c) Tokio Contributors |
+| tokio-util | 0.7.20 | Copyright (c) Tokio Contributors |
+| tonic | 0.14.11 | Copyright 2019 gRPC authors. |
+| tonic-prost | 0.14.11 | gRPC authors (package metadata) |
+| tower | 0.5.3 | Copyright (c) 2019 Tower Contributors |
+| tower-layer | 0.3.3 | Copyright (c) 2019 Tower Contributors |
+| tower-service | 0.3.3 | Copyright (c) 2019 Tower Contributors |
+| tracing | 0.1.45 | Copyright (c) 2019 Tokio Contributors |
+| tracing-attributes | 0.1.32 | Copyright (c) 2019 Tokio Contributors |
+| tracing-core | 0.1.37 | Copyright (c) 2019 Tokio Contributors |
+| try-lock | 0.2.5 | Copyright (c) 2018-2023 Sean McArthur · Copyright (c) 2016 Alex Crichton |
+| want | 0.3.2 | Copyright (c) 2018-2019 Sean McArthur |
+
+### Unicode-3.0
+
+The Unicode License V3 reproduced above for `unicode-ident` also applies
+to the following crates with the notice **Copyright © 2020-2024 Unicode, Inc.**
+
+`icu_collections 2.4.0`, `icu_locale_core 2.4.0`, `icu_normalizer 2.4.0`,
+`icu_normalizer_data 2.4.0`, `icu_properties 2.4.0`, `icu_properties_data 2.4.0`,
+`icu_provider 2.4.0`, `litemap 0.8.3`, `potential_utf 0.1.6`, `tinystr 0.8.5`,
+`writeable 0.6.4`, `yoke 0.8.4`, `yoke-derive 0.8.4`, `zerofrom 0.1.8`,
+`zerofrom-derive 0.1.8`, `zerotrie 0.2.5`, `zerovec 0.11.9`,
+`zerovec-derive 0.11.7`.
+
+### matchit 0.8.4 · httprouter · BSD-3-Clause
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2013, Julien Schmidt
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### subtle 2.6.1 · BSD-3-Clause
+
+```text
+Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
+Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### rustls-webpki 0.103.17 · ISC
+
+```text
+Except as otherwise noted, this project is licensed under the following
+(ISC-style) terms:
+
+Copyright 2015 Brian Smith.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+The files under third-party/chromium are licensed as described in
+third-party/chromium/LICENSE.
+```
+
+### untrusted 0.9.0 · ISC
+
+```text
+Copyright 2015-2016 Brian Smith.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
 ## PostgreSQL parser

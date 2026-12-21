@@ -41,7 +41,8 @@ across revisions. The fixture starts with one invoice. The
 
 ## Compare two revisions
 
-Run these commands from the AlterSift repository root with Git installed.
+Run these commands from the AlterSift repository root with Git installed
+and Docker running locally.
 [prepare.sh](prepare.sh) creates a standalone repository in a new directory.
 It refuses to reuse an existing directory. The commits use a synthetic author
 and a fixed date. The tags exist only in the generated repository.
@@ -70,7 +71,19 @@ Both `check` runs collect two deployed contracts and two candidate contracts.
 The reporting query stays unchanged. The deployed billing query still reads
 `customer_name`, even though the candidate at `HEAD` reads `display_name`.
 
-The current CLI prints the migration counts and version numbers on stderr.
+The CLI prints the migration counts and version numbers on stderr. Each run
+starts a temporary PostgreSQL 17 server, checks its version and reports the
+[image digest](../../docs/compatibility.md#postgresql-17). In both empty
+databases, the CLI verifies migration and read-only logins with UTC,
+the `public` search path, a 10-second statement timeout and a 2-second
+lock timeout. The migration login applies `0001` and the synthetic fixture
+from `v1.0.0` in both databases. Each starts with one invoice and the
+`customer_name` column. With `HEAD`, the CLI applies both statements in
+`0002` to `candidate` in one transaction. The reader sees `display_name`
+and a `bigint` total there. In `baseline`, it still sees `customer_name`
+and an `integer` total. With `queries-only`, both databases keep the
+deployed schema. The CLI removes the server after each comparison.
+
 All three comparisons return `2` while SQL checks are pending. An empty
 migration list still requires checking the changed query against the existing
-schema. No database is started.
+schema.

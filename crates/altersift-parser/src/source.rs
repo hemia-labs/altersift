@@ -1,5 +1,5 @@
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pg_query::protobuf::{RawStmt, ScanToken, Token};
 
@@ -15,10 +15,16 @@ pub struct SourceSpan {
     pub line: usize,
 }
 
+/// Byte range and one-based first token line of one top-level statement.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StatementSpan {
+    pub bytes: Range<usize>,
+    pub line: usize,
+}
+
 /// PostgreSQL's RawStmt offsets include leading trivia. Use its scanner for
 /// token boundaries, but only the parser decides where a statement ends.
 pub(super) struct Source<'a> {
-    path: &'a Path,
     sql: &'a str,
     tokens: &'a [ScanToken],
     previous_start: usize,
@@ -26,9 +32,8 @@ pub(super) struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    pub fn new(path: &'a Path, sql: &'a str, tokens: &'a [ScanToken]) -> Self {
+    pub fn new(sql: &'a str, tokens: &'a [ScanToken]) -> Self {
         Self {
-            path,
             sql,
             tokens,
             previous_start: 0,
@@ -36,7 +41,7 @@ impl<'a> Source<'a> {
         }
     }
 
-    pub fn statement(&mut self, raw: &RawStmt) -> Result<SourceSpan, ParseError> {
+    pub fn statement(&mut self, raw: &RawStmt) -> Result<StatementSpan, ParseError> {
         // A zero length denotes the final statement without a terminator.
         let end = if raw.stmt_len == 0 {
             i32::try_from(self.sql.len()).map_err(|_| ParseError::InvalidTree)?
@@ -75,8 +80,7 @@ impl<'a> Source<'a> {
             after_cr = byte == b'\r';
         }
         self.previous_start = bytes.start;
-        Ok(SourceSpan {
-            path: self.path.to_owned(),
+        Ok(StatementSpan {
             bytes,
             line: self.line,
         })
