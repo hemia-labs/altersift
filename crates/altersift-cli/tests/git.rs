@@ -4,6 +4,8 @@ use std::fs;
 use std::process::Command;
 use support::Repo;
 
+const NO_DOCKER: &str = "cannot start temporary PostgreSQL 17";
+
 fn compare(repo: &Repo, args: &[&str]) -> String {
     compare_with_status(repo, args, 2)
 }
@@ -22,6 +24,7 @@ fn compare_with_path(
         .current_dir(&repo.0)
         .env_clear()
         .env("PATH", path)
+        .env("DOCKER_HOST", "unix:///missing-altersift-test/docker.sock")
         .args(args)
         .output()
         .unwrap();
@@ -42,6 +45,22 @@ fn billing_demo(parent: &Repo) -> Command {
         .env("GIT_DIR", parent.0.join(".git"))
         .env("GIT_WORK_TREE", &parent.0);
     prepare
+}
+
+#[test]
+fn rejects_remote_docker_without_echoing_the_endpoint() {
+    let repo = Repo::billing();
+    repo.commit("deployed");
+    let output = Command::new(env!("CARGO_BIN_EXE_altersift"))
+        .current_dir(&repo.0)
+        .args(["diff", "--base", "HEAD", "--head", "HEAD"])
+        .env("DOCKER_HOST", "tcp://private-value.invalid:2375")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(log.contains("local Docker Unix socket"));
+    assert!(!log.contains("private-value"));
 }
 
 #[test]
@@ -94,7 +113,7 @@ fn billing_demo_compares_both_candidates_to_the_same_deployed_commit() {
                 log.contains("Query contracts: --base 2 --head 2"),
                 mode == "check"
             );
-            assert!(log.contains("SQL checks are pending") && !log.contains("H00"));
+            assert!(log.contains(NO_DOCKER) && !log.contains("H00"));
             assert!(!log.contains("SELECT") && !log.contains("ALTER TABLE"));
         }
     }
@@ -166,7 +185,7 @@ fn comparisons_pin_commits_without_touching_branch_index_or_worktree() {
             error.contains(&format!("--base {base} --head {head}")),
             "{error}"
         );
-        assert!(error.contains(&format!("'altersift {}' is not implemented", args[0])));
+        assert!(error.contains(&format!("altersift {}: {NO_DOCKER}", args[0])));
         assert!(!error.contains("No altersift.yml") && !error.contains("contents"));
         assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
@@ -184,7 +203,7 @@ fn comparisons_pin_commits_without_touching_branch_index_or_worktree() {
         error.contains("No altersift.yml in the base revision"),
         "{error}"
     );
-    assert!(error.contains("altersift init") && !error.contains("not implemented"));
+    assert!(error.contains("altersift init") && !error.contains(NO_DOCKER));
 }
 
 #[test]
@@ -210,15 +229,15 @@ fn check_requires_the_base_services_even_if_head_changes_the_list_and_adds_queri
         error.contains("--base contracts.required_services[1]"),
         "{error}"
     );
-    assert!(!error.contains("not implemented") && !error.contains("private_value"));
+    assert!(!error.contains(NO_DOCKER) && !error.contains("private_value"));
     let diff = compare(&repo, &["diff", "--base", "HEAD~1", "--head", "HEAD"]);
     assert!(
-        diff.contains("'altersift diff' is not implemented"),
+        diff.contains(&format!("altersift diff: {NO_DOCKER}")),
         "{diff}"
     );
     let control = compare(&repo, &["check", "--base", "HEAD", "--head", "HEAD~1"]);
     assert!(
-        control.contains("'altersift check' is not implemented"),
+        control.contains(&format!("altersift check: {NO_DOCKER}")),
         "{control}"
     );
 }
@@ -251,7 +270,7 @@ fn invalid_base_inputs_never_fall_back_to_a_repaired_candidate() {
         for command in ["diff", "check"] {
             let error = compare(&repo, &[command, "--base", base, "--head", "HEAD"]);
             assert!(error.contains(expected), "{error}");
-            assert!(!error.contains("not implemented") && !error.contains("private_value"));
+            assert!(!error.contains(NO_DOCKER) && !error.contains("private_value"));
             assert!(!error.contains("SELECT") && !error.contains("Demo customer"));
         }
     }
@@ -309,7 +328,7 @@ fn migration_limits_and_names_use_the_committed_base_directory() {
             valid.contains("Up migrations: --base 1 --head 2"),
             "{valid}"
         );
-        assert!(valid.contains("not implemented"));
+        assert!(valid.contains(NO_DOCKER));
         for (base, head, side, reason) in [
             ("HEAD~3", "HEAD~1", "--head", "1048576 bytes"),
             ("HEAD~1", "HEAD~3", "--base", "1048576 bytes"),
@@ -321,7 +340,7 @@ fn migration_limits_and_names_use_the_committed_base_directory() {
                 "{error}"
             );
             assert!(error.contains(reason), "{error}");
-            assert!(!error.contains("private_value") && !error.contains("not implemented"));
+            assert!(!error.contains("private_value") && !error.contains(NO_DOCKER));
         }
     }
 }
@@ -351,7 +370,7 @@ fn migration_links_cannot_disappear_from_either_history() {
             "{error}"
         );
         assert!(
-            error.contains(reason) && !error.contains("not implemented"),
+            error.contains(reason) && !error.contains(NO_DOCKER),
             "{error}"
         );
     }
@@ -384,7 +403,7 @@ fn missing_and_non_commit_revisions_identify_the_failed_argument() {
             );
             assert!(error.contains(&format!("cannot resolve {flag}")), "{error}");
             assert!(error.contains("fetch") && error.contains("history"));
-            assert!(!error.contains("missing-private-value") && !error.contains("not implemented"));
+            assert!(!error.contains("missing-private-value") && !error.contains(NO_DOCKER));
         }
     }
 }
@@ -445,7 +464,7 @@ fn history_blocks_edits_renames_and_removals_in_both_modes() {
             assert!(error.contains("H001") && error.contains(reason), "{error}");
             assert!(error.contains("corrective migration"));
             assert!(!error.contains("H002") && !error.contains("New up migrations"));
-            assert!(!error.contains("not implemented") && !error.contains("private_value"));
+            assert!(!error.contains(NO_DOCKER) && !error.contains("private_value"));
         }
     }
 }
@@ -468,7 +487,7 @@ fn history_distinguishes_insertions_and_duplicates_from_a_valid_suffix() {
             valid.contains("New up migrations: 1\nNew migration version: 10\n"),
             "{valid}"
         );
-        assert!(valid.contains("not implemented") && !valid.contains("H00"));
+        assert!(valid.contains(NO_DOCKER) && !valid.contains("H00"));
         for (base, head, side, cause) in [
             ("HEAD~2", "HEAD~1", "--head", "inserted"),
             ("HEAD~1", "HEAD", "--head", "repeated"),
@@ -479,7 +498,7 @@ fn history_distinguishes_insertions_and_duplicates_from_a_valid_suffix() {
                 error.contains(&format!("H002 ({side})")) && error.contains(cause),
                 "{error}"
             );
-            assert!(!error.contains("H001") && !error.contains("not implemented"));
+            assert!(!error.contains("H001") && !error.contains(NO_DOCKER));
         }
     }
 }
@@ -502,7 +521,7 @@ fn history_findings_survive_incomplete_contract_coverage() {
         "{check}"
     );
     assert!(check.contains("H001") && check.contains("H002"));
-    assert!(!check.contains("private_value") && !check.contains("not implemented"));
+    assert!(!check.contains("private_value") && !check.contains(NO_DOCKER));
     let diff = compare_with_status(&repo, &["diff", "--base", "HEAD~1", "--head", "HEAD"], 1);
     assert!(diff.contains("H001") && diff.contains("H002"));
     assert!(!diff.contains("contracts"));
@@ -522,16 +541,16 @@ fn check_keeps_base_contracts_without_new_migrations_and_limits_each_git_blob() 
     let valid = compare(&repo, &["check", "--base", "HEAD~2", "--head", "HEAD"]);
     assert!(valid.contains("New up migrations: 0"), "{valid}");
     assert!(valid.contains("Query contracts: --base 2 --head 0"));
-    assert!(valid.contains("not implemented") && !valid.contains("SELECT"));
+    assert!(valid.contains(NO_DOCKER) && !valid.contains("SELECT"));
     for (base, head, side) in [("HEAD~2", "HEAD~1", "--head"), ("HEAD~1", "HEAD", "--base")] {
         let error = compare(&repo, &["check", "--base", base, "--head", head]);
         assert!(
             error.contains(&format!("{side} contracts.directory")),
             "{error}"
         );
-        assert!(error.contains("1048576 bytes") && !error.contains("not implemented"));
+        assert!(error.contains("1048576 bytes") && !error.contains(NO_DOCKER));
         let diff = compare(&repo, &["diff", "--base", base, "--head", head]);
-        assert!(diff.contains("not implemented") && !diff.contains("contracts"));
+        assert!(diff.contains(NO_DOCKER) && !diff.contains("contracts"));
     }
 }
 
@@ -552,6 +571,6 @@ fn check_rejects_contract_links_in_either_commit_even_with_a_regular_query() {
             error.contains(&format!("{side} contracts.directory")),
             "{error}"
         );
-        assert!(error.contains("symbolic links") && !error.contains("not implemented"));
+        assert!(error.contains("symbolic links") && !error.contains(NO_DOCKER));
     }
 }

@@ -33,7 +33,7 @@ against PostgreSQL.
 ## Try the billing example
 
 Install [rustup](https://rustup.rs/), Git and the [native build tools](#development).
-Run the following from the repository root. The demo runs locally without
+Run the following from the repository root. These first steps run without
 Docker, a database or credentials.
 
 ```sh
@@ -49,8 +49,9 @@ and leaves it unchanged. `lint` warns about renaming `customer_name` on line 1
 (`S005`) and changing the type of `total_cents` on line 2 (`S006`). Both
 commands exit with `0`.
 
-To compare revisions, create a temporary Git repository with the deployed
-version tagged as `v1.0.0`.
+To compare revisions, start Docker locally and create a temporary Git
+repository with the deployed version tagged as `v1.0.0`. Docker may need to
+download the [pinned PostgreSQL image](docs/compatibility.md#postgresql-17).
 
 ```sh
 demo="$(mktemp -d)/billing"
@@ -68,6 +69,7 @@ The command exits with `2`. Selected lines from stderr show what it collected.
 New up migrations: 1
 New migration version: 2
 Query contracts: --base 2 --head 2
+PostgreSQL 17.12 (server_version_num 170012), image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
 error: 'altersift check' is not implemented in full. SQL checks are pending.
 ```
 
@@ -155,6 +157,13 @@ altersift check --base deployed --head HEAD
 Both comparisons resolve the revisions to commit IDs and read committed files.
 They leave the branch, index and working tree unchanged. If a commit is missing
 from a shallow clone, fetch the required history before retrying.
+
+After history and input checks pass, each comparison starts a fresh PostgreSQL
+17 container through a local Docker Unix socket. AlterSift reads the live
+server version inside the container, removes the container and prints the
+version and image digest to stderr. It accepts no database URL and executes
+no project SQL yet. If Docker or the pinned image is unavailable, the command
+exits with `2`. Use only `lint` for untrusted changes.
 
 ### Input files
 

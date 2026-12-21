@@ -41,7 +41,8 @@ across revisions. The fixture starts with one invoice. The
 
 ## Compare two revisions
 
-Run these commands from the AlterSift repository root with Git installed.
+Run these commands from the AlterSift repository root with Git installed
+and Docker running locally.
 [prepare.sh](prepare.sh) creates a standalone repository in a new directory.
 It refuses to reuse an existing directory. The commits use a synthetic author
 and a fixed date. The tags exist only in the generated repository.
@@ -70,7 +71,10 @@ Both `check` runs collect two deployed contracts and two candidate contracts.
 The reporting query stays unchanged. The deployed billing query still reads
 `customer_name`, even though the candidate at `HEAD` reads `display_name`.
 
-The current CLI prints the migration counts and version numbers on stderr.
+The CLI prints the migration counts and version numbers on stderr. Each run
+starts a temporary PostgreSQL 17 server, checks its version and reports the
+[image digest](../../docs/compatibility.md#postgresql-17). The server is
+removed after the probe. The billing SQL is not executed yet.
 All three comparisons return `2` while SQL checks are pending. An empty
 migration list still requires checking the changed query against the existing
-schema. No database is started.
+schema.

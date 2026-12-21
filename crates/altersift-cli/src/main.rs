@@ -13,6 +13,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use altersift_core::{Coverage, Revision, RunResult, RunStatus};
 use altersift_rules::history;
@@ -51,9 +52,9 @@ enum Command {
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
     },
-    /// Validate migration history at two Git revisions (schema comparison pending)
+    /// Validate Git migration history and start temporary PostgreSQL 17 with Docker
     Diff(Comparison),
-    /// Validate history and collect query contracts (SQL checks pending)
+    /// Validate history, collect query contracts and start temporary PostgreSQL 17 with Docker
     Check {
         #[command(flatten)]
         comparison: Comparison,
@@ -169,12 +170,40 @@ fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
     };
     let result = RunResult { coverage, findings };
     match result.status(threshold) {
-        RunStatus::Pass => pending(name),
+        RunStatus::Pass => probe_postgres(name),
         blocked => blocked,
     }
 }
 
-fn pending(name: &str) -> RunStatus {
+fn probe_postgres(name: &str) -> RunStatus {
+    // The CLI runs one comparison per process. Leave removal to the owner of
+    // the container, even if a signal arrives while PostgreSQL is starting.
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        if signal_hook::flag::register(signal, &INTERRUPTED).is_err() {
+            eprintln!("error: altersift {name}: cannot handle interruption");
+            return RunStatus::Incomplete;
+        }
+    }
+    let server = match altersift_sandbox::probe() {
+        Ok(_) if INTERRUPTED.load(Ordering::SeqCst) => {
+            eprintln!("error: altersift {name}: PostgreSQL check interrupted");
+            return RunStatus::Incomplete;
+        }
+        Ok(server) => server,
+        Err(error) => {
+            eprintln!("error: altersift {name}: {error}");
+            return RunStatus::Incomplete;
+        }
+    };
+    eprintln!(
+        "PostgreSQL {}.{} (server_version_num {}), image: {}",
+        server.version_num / 10_000,
+        server.version_num % 10_000,
+        server.version_num,
+        server.image
+    );
+
     eprintln!("error: 'altersift {name}' is not implemented in full. SQL checks are pending.");
     RunStatus::Incomplete
 }

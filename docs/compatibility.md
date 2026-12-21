@@ -53,8 +53,8 @@ The [CI runners](../.github/workflows/ci.yml) test the workspace on Ubuntu
 24.04 x86_64 and macOS 15 arm64. A runner version alone does not establish
 the oldest OS that can run a release.
 
-The current CLI uses Git for `diff` and `check`. No command starts a database.
-The planned SQL comparisons will also require Docker and the image below.
+The CLI uses Git for `diff` and `check`. Comparisons that pass the input and
+history checks also require a local Docker Unix socket and the image below.
 Before release, test a clean installation and verify that `init` and `lint`
 can run without Rust, a C toolchain or Docker.
 
@@ -84,3 +84,19 @@ reported grammar 17.4 (`170004`). Check the same SQL corpus against both in
 F3–F4 before claiming SQL compatibility or updating either pin. Record the
 live server version and digest in the CLI sandbox. Treat a grammar mismatch
 as incomplete coverage.
+
+### Live server check
+
+On an isolated machine with Docker, run the opt-in integration test.
+
+```sh
+cargo test --locked -p altersift-cli --test postgres -- --ignored
+```
+
+The test runs `diff` and `check` against two temporary commits. For each
+command, Testcontainers waits for the server to start. The CLI runs
+`SHOW server_version_num` via the image's own `psql` on the container's
+Unix socket. The expected value is `170012`. The reported digest identifies
+the multi-platform index used to create the container. The container has
+no external network, published ports or host mounts. Each command still
+exits with `2` until migration and query checks are available.
