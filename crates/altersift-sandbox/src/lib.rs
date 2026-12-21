@@ -73,6 +73,12 @@ pub enum Database {
     Candidate,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transaction {
+    PerFile,
+    Autocommit,
+}
+
 impl std::fmt::Display for Database {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -96,7 +102,7 @@ impl Sandbox {
     /// Stage files by ordinal without mounting a checkout or passing SQL in argv.
     pub fn start_with_sql<'a>(
         settings: &SessionSettings,
-        files: impl IntoIterator<Item = &'a [u8]>,
+        files: impl IntoIterator<Item = (&'a [u8], Transaction)>,
     ) -> Result<Self, SandboxError> {
         // Only use the local Docker socket. Never send Docker credentials over HTTP.
         if std::env::var_os("DOCKER_HOST")
@@ -105,11 +111,15 @@ impl Sandbox {
             return Err(SandboxError::DockerHost);
         }
         let mut request = postgres();
-        for (index, bytes) in files.into_iter().enumerate() {
+        for (index, (bytes, transaction)) in files.into_iter().enumerate() {
+            let (begin, commit) = match transaction {
+                Transaction::PerFile => ("BEGIN;\n", "COMMIT;\n"),
+                Transaction::Autocommit => ("", ""),
+            };
             // Only hex enters psql's input language. \gexec sends the decoded
             // text directly to PostgreSQL, without expanding client commands.
             let script = format!(
-                "\\o /dev/null\nBEGIN;\nSELECT pg_catalog.convert_from(pg_catalog.decode('{}', 'hex'), 'UTF8') \\gexec\nCOMMIT;\n",
+                "\\o /dev/null\n{begin}SELECT pg_catalog.convert_from(pg_catalog.decode('{}', 'hex'), 'UTF8') \\gexec\n{commit}",
                 hex::encode(bytes)
             );
             request = request.with_copy_to(format!("/tmp/input-{index}.sql"), script.into_bytes());

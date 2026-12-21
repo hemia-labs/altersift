@@ -27,8 +27,9 @@ errors and risky changes. It can also compare two Git commits to flag changes
 to deployed migrations, list new versions and collect SQL queries by service.
 
 **In development.** Git comparisons load the deployed migrations and synthetic
-data into two temporary PostgreSQL databases. They exit with `2` (incomplete)
-while candidate migrations and query checks are pending.
+data into two temporary PostgreSQL databases and apply new migrations to
+`candidate`. They exit with `2` (incomplete) while schema and query checks
+are pending.
 
 ## Try the billing example
 
@@ -72,6 +73,7 @@ Query contracts: --base 2 --head 2
 PostgreSQL 17.12 (server_version_num 170012), image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
 Verified migration and read-only sessions in baseline and candidate.
 Applied --base migrations and fixture to baseline and candidate.
+New migrations applied to candidate: 1
 error: 'altersift check' is not implemented in full. SQL checks are pending.
 ```
 
@@ -141,8 +143,10 @@ positive integers with units such as `500ms`, `10s`, `2m` or `1h`.
 
 Choose a trusted commit or tag for `--base`, typically the deployed version.
 Commit the configuration and synthetic fixture there. For `check`, include
-the deployed service queries too. If that tag is named `deployed`, run
-either command from the project root.
+the deployed service queries too. Both commands execute migration SQL from
+`--head`. Run them only with trusted revisions in a disposable environment.
+Use isolated `lint` for untrusted changes. If the base tag is named
+`deployed`, run either command from the project root.
 
 ```sh
 altersift diff --base deployed --head HEAD
@@ -152,7 +156,7 @@ altersift check --base deployed --head HEAD
 | Command | Current behavior |
 | --- | --- |
 | `init` | Creates the configuration or validates the existing file without rewriting it. |
-| `diff` | Checks migration history, lists new versions and loads the base in both databases. Schema comparison is pending. |
+| `diff` | Checks migration history, loads both databases and applies new migrations only to `candidate`. Schema comparison is pending. |
 | `check` | Also collects query files separately for each commit. Query validation is pending. |
 | `lint` | Checks the supplied local files for syntax errors and risky operations. |
 
@@ -165,8 +169,23 @@ After history and input checks pass, each comparison starts a fresh PostgreSQL
 databases, `baseline` and `candidate`, and verifies separate migration and
 read-only sessions in each. The migration login applies the up migrations
 from `--base` in numeric order, then loads the synthetic fixture from that
-same commit. Each file runs in its own transaction in each database. New
-migrations from `--head` are listed only. Use only `lint` for untrusted changes.
+same commit. It then applies the new up migrations from `--head` to
+`candidate` in numeric order. With no new migrations, both databases
+remain at the deployed version.
+
+Each file runs in its own transaction by default. A failure rolls back
+that file and stops the run. For an operation that requires autocommit,
+put the following directive on the first line of a dedicated migration
+with exactly one SQL statement. Configure your deployment tool to run
+that file in autocommit mode too.
+
+```sql
+-- altersift:transaction=off
+CREATE INDEX CONCURRENTLY invoices_total_idx ON public.invoices (total_cents);
+```
+
+The directive applies only to that migration, including when replayed from
+the deployed history. The fixture always runs in its own transaction.
 
 Supply direct UTF-8 SQL. Client commands, explicit transaction control and
 `COPY` streams are unsupported. A load failure stops the comparison with

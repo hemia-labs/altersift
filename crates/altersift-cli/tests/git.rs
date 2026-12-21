@@ -474,7 +474,7 @@ fn history_distinguishes_insertions_and_duplicates_from_a_valid_suffix() {
     let repo = Repo::billing();
     let dir = repo.0.join("db/migrations");
     repo.commit("base");
-    fs::write(dir.join("10_later.up.sql"), "synthetic").unwrap();
+    fs::write(dir.join("10_later.up.sql"), "SELECT 10;").unwrap();
     repo.commit("append");
     fs::write(dir.join("2_inserted.up.sql"), "synthetic").unwrap();
     repo.commit("interleave");
@@ -595,4 +595,44 @@ fn check_rejects_contract_links_in_either_commit_even_with_a_regular_query() {
         );
         assert!(error.contains("symbolic links") && !error.contains(NO_DOCKER));
     }
+}
+
+#[test]
+fn invalid_delta_is_rejected_from_the_committed_bytes_before_docker() {
+    let repo = Repo::billing();
+    repo.commit("deployed");
+    repo.git(&["tag", "deployed"]);
+    let path = repo.0.join("db/migrations/2_change.up.sql");
+    for (bytes, reason) in [
+        (
+            b"-- altersift:transaction=off\nSELECT 1; SELECT 'private_value';".as_slice(),
+            "single-statement",
+        ),
+        (b"SELECT 1;\n-- altersift:transaction=off", "first line"),
+        (b"BEGIN; SELECT 1; COMMIT;", "transaction control"),
+        (b"\\quit", "valid UTF-8 SQL"),
+        (b"SELECT 1;\xff", "valid UTF-8 SQL"),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        repo.commit("invalid delta");
+        fs::write(&path, "SELECT 1;").unwrap();
+        for mode in ["diff", "check"] {
+            let log = compare(&repo, &[mode, "--base", "deployed", "--head", "HEAD"]);
+            assert!(log.contains(reason), "{log}");
+            assert!(!log.contains("private_value") && !log.contains(NO_DOCKER));
+        }
+    }
+}
+
+#[test]
+fn a_fixture_cannot_opt_out_of_its_transaction() {
+    let repo = Repo::billing();
+    fs::write(
+        repo.0.join("db/fixtures/base.sql"),
+        "-- altersift:transaction=off\nSELECT 1;",
+    )
+    .unwrap();
+    repo.commit("invalid fixture");
+    let log = compare(&repo, &["check", "--base", "HEAD", "--head", "HEAD"]);
+    assert!(log.contains("single-statement migration") && !log.contains(NO_DOCKER));
 }

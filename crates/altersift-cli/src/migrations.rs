@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use altersift_core::{Migration, Revision};
+use altersift_core::Migration;
 use sha2::{Digest, Sha256};
 
 use crate::config::invalid;
@@ -16,7 +16,9 @@ pub struct Inventory {
     pub sql: Vec<Vec<u8>>,
 }
 
-pub fn load(snapshot: &Snapshot<'_>, directory: &Path, side: Revision) -> io::Result<Inventory> {
+/// Hash every file, but retain SQL only for the suffix needed for execution.
+/// The history check must still confirm the entire prefix before replay.
+pub fn load(snapshot: &Snapshot<'_>, directory: &Path, sql_from: usize) -> io::Result<Inventory> {
     snapshot.check_directory(directory)?;
     let mut files = Vec::new();
     for entry in snapshot.files_under(directory) {
@@ -39,7 +41,7 @@ pub fn load(snapshot: &Snapshot<'_>, directory: &Path, side: Revision) -> io::Re
     files.sort_unstable();
     let mut entries = Vec::with_capacity(files.len());
     let mut sql = Vec::new();
-    for (version, path) in files {
+    for (index, (version, path)) in files.into_iter().enumerate() {
         let bytes = snapshot
             .read(path.as_os_str().as_encoded_bytes(), MAX_MIGRATION_BYTES)?
             .ok_or_else(|| invalid("missing migration blob"))?;
@@ -48,7 +50,7 @@ pub fn load(snapshot: &Snapshot<'_>, directory: &Path, side: Revision) -> io::Re
             path,
             sha256: Sha256::digest(&bytes).into(),
         });
-        if side == Revision::Base {
+        if index >= sql_from {
             sql.push(bytes);
         }
     }

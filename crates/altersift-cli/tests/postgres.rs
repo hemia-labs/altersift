@@ -4,6 +4,7 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use altersift_postgres::{LoadError, load_base};
 use altersift_sandbox::{Sandbox, SessionSettings};
 use support::Repo;
 
@@ -50,9 +51,17 @@ fn comparisons_verify_the_live_server_in_their_own_container() {
             .replace("public", "other"),
     )
     .unwrap();
+    // Lexical order would try 100 before 20. The delta needs the base fixture.
+    let change = repo.0.join("db/migrations/20_new.up.sql");
+    let sql = "ALTER TABLE marker ADD COLUMN extra integer;
+        DO $$ BEGIN
+          IF current_database() <> 'candidate' OR current_user <> 'altersift_migrator'
+             OR (SELECT count(*) FROM marker) <> 2 THEN RAISE EXCEPTION 'private_value'; END IF;
+        END $$;";
+    fs::write(&change, sql).unwrap();
     fs::write(
-        repo.0.join("db/migrations/11_new.up.sql"),
-        "SELECT * FROM private_value;",
+        repo.0.join("db/migrations/100_index.up.sql"),
+        "-- altersift:transaction=off\nCREATE INDEX CONCURRENTLY marker_extra ON marker (extra);",
     )
     .unwrap();
     fs::write(
@@ -61,6 +70,7 @@ fn comparisons_verify_the_live_server_in_their_own_container() {
     )
     .unwrap();
     repo.commit("candidate");
+    fs::write(&change, "SELECT * FROM private_value;").unwrap();
     let migration = repo.0.join("db/migrations/0001_invoices.up.sql");
     let deployed = fs::read(&migration).unwrap();
     fs::write(&migration, "SELECT * FROM private_value;").unwrap();
@@ -77,7 +87,12 @@ fn comparisons_verify_the_live_server_in_their_own_container() {
         let log = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(2), "{log}");
         assert!(output.stdout.is_empty());
-        assert!(log.contains("New up migrations: 1"));
+        assert!(log.contains("New up migrations: 2"));
+        assert!(log.contains("New migration version: 20\nNew migration version: 100"));
+        assert!(
+            log.contains("New migrations applied to candidate: 2"),
+            "{log}"
+        );
         assert!(log.contains(concat!(
             "PostgreSQL 17.12 (server_version_num 170012), image: ",
             "postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8"
@@ -94,6 +109,7 @@ fn comparisons_verify_the_live_server_in_their_own_container() {
         assert!(!log.contains("invalid-external-target") && !log.contains("CREATE TABLE"));
     }
     fs::write(migration, deployed).unwrap();
+    fs::write(change, sql).unwrap();
     let expired = Command::new(env!("CARGO_BIN_EXE_altersift"))
         .current_dir(&repo.0)
         .args(["diff", "--base", "HEAD", "--head", "HEAD"])
@@ -304,40 +320,109 @@ fn check_lock_timeout(sandbox: &Sandbox) {
     assert!(holder.wait().unwrap().success());
 }
 
-#[test]
-#[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
-fn billing_starts_with_identical_columns_and_invoice_counts() {
-    let settings = SessionSettings::new(
+fn settings() -> SessionSettings {
+    SessionSettings::new(
         &["public".into()],
         Duration::from_secs(10),
         Duration::from_secs(2),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn invoice_columns(sandbox: &Sandbox, db: &str) -> String {
+    query(
+        sandbox,
+        db,
+        READER,
+        "
+        SELECT attname, format_type(atttypid, atttypmod), attnotnull
+          FROM pg_catalog.pg_attribute
+         WHERE attrelid = 'public.invoices'::regclass AND attnum > 0 AND NOT attisdropped
+         ORDER BY attnum",
+    )
+}
+
+#[test]
+#[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
+fn billing_starts_identical_and_only_the_candidate_advances() {
     let history =
         [include_bytes!("../../../examples/billing/db/migrations/0001_invoices.up.sql").to_vec()];
     let fixture = include_bytes!("../../../examples/billing/db/fixtures/base.sql");
-    let sandbox = altersift_postgres::load_base(&settings, &history, fixture, || Ok(())).unwrap();
+    let delta = [
+        include_bytes!("../../../examples/billing/changes/0002_invoice_fields.up.sql").to_vec(),
+        b"-- altersift:transaction=off\r\nCREATE INDEX CONCURRENTLY by_name ON invoices (display_name);".to_vec(),
+    ];
+    let loaded = load_base(&settings(), &history, fixture, &delta, || Ok(())).unwrap();
+    let sandbox = &loaded.sandbox;
+    let original = "id|bigint|t\ncustomer_name|text|t\ntotal_cents|integer|t\n";
     for db in ["baseline", "candidate"] {
-        let columns = query(
-            &sandbox,
-            db,
-            READER,
-            "
-            SELECT attname, format_type(atttypid, atttypmod), attnotnull
-              FROM pg_catalog.pg_attribute
-             WHERE attrelid = 'public.invoices'::regclass AND attnum > 0 AND NOT attisdropped
-             ORDER BY attnum",
-        );
+        assert_eq!(invoice_columns(sandbox, db), original);
         assert_eq!(
-            columns,
-            "id|bigint|t\ncustomer_name|text|t\ntotal_cents|integer|t\n"
-        );
-        assert_eq!(
-            query(&sandbox, db, READER, "SELECT count(*) FROM public.invoices"),
+            query(sandbox, db, READER, "SELECT count(*) FROM public.invoices"),
             "1\n"
         );
     }
-    sandbox.finish().unwrap();
+
+    loaded.apply_delta(|| Ok(())).unwrap();
+    assert_eq!(invoice_columns(sandbox, "baseline"), original);
+    assert_eq!(
+        invoice_columns(sandbox, "candidate"),
+        "id|bigint|t\ndisplay_name|text|t\ntotal_cents|bigint|t\n"
+    );
+    let valid_index = "SELECT count(*) FROM pg_catalog.pg_index
+                       WHERE indexrelid = to_regclass('public.by_name') AND indisvalid";
+    assert_eq!(query(sandbox, "baseline", READER, valid_index), "0\n");
+    assert_eq!(query(sandbox, "candidate", READER, valid_index), "1\n");
+    loaded.sandbox.finish().unwrap();
+}
+
+#[test]
+#[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
+fn a_failed_file_rolls_back_without_undoing_prior_files_or_running_later_ones() {
+    let history = [
+        b"CREATE TABLE marker (id integer PRIMARY KEY);".to_vec(),
+        b"-- altersift:transaction=off\nCREATE INDEX CONCURRENTLY marker_idx ON marker (id);"
+            .to_vec(),
+    ];
+    let delta = [
+        b"INSERT INTO marker VALUES (1); INSERT INTO marker VALUES (2);".to_vec(),
+        b"INSERT INTO marker VALUES (3); INSERT INTO marker VALUES (1);".to_vec(),
+        b"INSERT INTO marker VALUES (4);".to_vec(),
+    ];
+    let loaded = load_base(&settings(), &history, b"", &delta, || Ok(())).unwrap();
+    assert_eq!(loaded.apply_delta(|| Ok(())), Err(LoadError::Delta));
+    let count = "SELECT count(*) FROM marker";
+    assert_eq!(query(&loaded.sandbox, "baseline", READER, count), "0\n");
+    assert_eq!(query(&loaded.sandbox, "candidate", READER, count), "2\n");
+    loaded.sandbox.finish().unwrap();
+}
+
+#[test]
+#[ignore = "requires Docker and the pinned PostgreSQL image"]
+fn concurrent_index_without_the_directive_fails_as_an_incomplete_comparison() {
+    let repo = Repo::billing();
+    repo.commit("deployed");
+    fs::write(
+        repo.0.join("db/migrations/2_allowed.up.sql"),
+        "-- altersift:transaction=off\nCREATE INDEX CONCURRENTLY allowed ON invoices (total_cents);",
+    ).unwrap();
+    fs::write(
+        repo.0.join("db/migrations/3_index.up.sql"),
+        "CREATE INDEX CONCURRENTLY private_value ON public.invoices (customer_name);",
+    )
+    .unwrap();
+    repo.commit("candidate");
+    let result = Command::new(env!("CARGO_BIN_EXE_altersift"))
+        .current_dir(&repo.0)
+        .args(["check", "--base", "HEAD~1", "--head", "HEAD"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert!(log.contains("cannot apply a new migration in candidate"));
+    assert!(!log.contains("private_value") && !log.contains("CREATE INDEX"));
+    assert!(!log.contains("New migrations applied") && !log.contains("SQL checks are pending"));
 }
 
 #[test]

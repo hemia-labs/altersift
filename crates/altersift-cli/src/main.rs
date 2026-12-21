@@ -54,9 +54,9 @@ enum Command {
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
     },
-    /// Validate Git history and load base SQL into temporary PostgreSQL 17 with Docker
+    /// Validate Git history and apply migrations in temporary PostgreSQL 17 with Docker
     Diff(Comparison),
-    /// Validate history, collect contracts and load base SQL into PostgreSQL 17 with Docker
+    /// Collect contracts and apply migrations in temporary PostgreSQL 17 with Docker
     Check {
         #[command(flatten)]
         comparison: Comparison,
@@ -210,12 +210,20 @@ fn prepare_postgres(
             Ok(())
         }
     };
-    let server = match load_base(&inputs.config.session, &inputs.base_sql, fixture, check_run)
-        .and_then(|sandbox| {
-            let info = sandbox.finish()?;
-            check_run()?;
-            Ok(info)
-        }) {
+    let server = match load_base(
+        &inputs.config.session,
+        &inputs.base_sql,
+        fixture,
+        &inputs.delta_sql,
+        check_run,
+    )
+    .and_then(|loaded| {
+        let applied = loaded.apply_delta(check_run);
+        let info = loaded.sandbox.finish()?;
+        applied?;
+        check_run()?;
+        Ok(info)
+    }) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("error: altersift {name}: {error}");
@@ -232,6 +240,10 @@ fn prepare_postgres(
 
     eprintln!("Verified migration and read-only sessions in baseline and candidate.");
     eprintln!("Applied --base migrations and fixture to baseline and candidate.");
+    eprintln!(
+        "New migrations applied to candidate: {}",
+        inputs.delta_sql.len()
+    );
     eprintln!("error: 'altersift {name}' is not implemented in full. SQL checks are pending.");
     RunStatus::Incomplete
 }

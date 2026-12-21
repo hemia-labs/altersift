@@ -157,3 +157,16 @@ fn unexpected_grammar_is_not_a_syntax_error() {
         Some(ParseError::UnsupportedGrammar(180000))
     );
 }
+
+#[test]
+fn line_comments_keep_byte_offsets_and_exclude_quoted_or_nested_markers() {
+    let prefix = "SELECT 'é -- ignored'; /* -- ignored */ ";
+    let sql = format!("{prefix}-- first\r\nSELECT $$\n-- ignored\n$$; -- last");
+    assert_eq!(
+        line_comments(&sql).unwrap(),
+        [
+            (prefix.len(), " first"),
+            (sql.rfind("-- last").unwrap(), " last")
+        ]
+    );
+}

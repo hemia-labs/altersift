@@ -100,7 +100,7 @@ command, Testcontainers waits for the server to start. The CLI runs
 Unix socket. The expected value is `170012`. The reported digest identifies
 the multi-platform index used to create the container. The container has
 no external network, published ports or host mounts. Each command still
-exits with `2` while candidate migrations and query checks are pending.
+exits with `2` while schema and query checks are pending.
 
 The isolation test inspects the container and exercises logins on both
 `baseline` and `candidate`. The container runs as the `postgres` OS user
@@ -120,7 +120,12 @@ PostgreSQL timeouts independently.
 
 The billing test loads the deployed migration and fixture into both databases.
 The reader checks column order, names, types, nullability and a count of one
-invoice in each. The comparison test also exercises numeric migration order
-and changes the candidate fixture and the working tree. Only committed base
-SQL runs. A separate test forces a migration failure in `baseline` and a
-fixture failure in `candidate` and checks that the CLI omits SQL from errors.
+invoice in each. After the new migrations, only `candidate` has the renamed
+column, the widened total and a valid index built concurrently. The comparison
+test checks numeric order using committed migrations and the base fixture
+even when the working tree and the candidate fixture differ.
+
+The failure tests check that a concurrent index needs the autocommit
+directive and that a failed transactional file leaves earlier files committed
+and later files untouched. They also exercise migration and fixture errors
+without exposing SQL in CLI output.

@@ -78,8 +78,11 @@ databases, the CLI verifies migration and read-only logins with UTC,
 the `public` search path, a 10-second statement timeout and a 2-second
 lock timeout. The migration login applies `0001` and the synthetic fixture
 from `v1.0.0` in both databases. Each starts with one invoice and the
-`customer_name` column. The CLI lists `0002` for `HEAD` and removes the
-server before applying that change or testing the queries.
+`customer_name` column. With `HEAD`, the CLI applies both statements in
+`0002` to `candidate` in one transaction. The reader sees `display_name`
+and a `bigint` total there. In `baseline`, it still sees `customer_name`
+and an `integer` total. With `queries-only`, both databases keep the
+deployed schema. The CLI removes the server after each comparison.
 
 All three comparisons return `2` while SQL checks are pending. An empty
 migration list still requires checking the changed query against the existing

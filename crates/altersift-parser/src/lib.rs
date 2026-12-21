@@ -60,6 +60,24 @@ impl ParsedSql {
     }
 }
 
+/// Return line comment bodies and the byte offsets of their `--` prefixes.
+/// Skip quoted text and block comments, including multi-line SQL bodies.
+pub fn line_comments(sql: &str) -> Result<Vec<(usize, &str)>, ParseError> {
+    let scan = pg_query::scan(sql).map_err(|_| ParseError::InvalidTree)?;
+    scan.tokens
+        .iter()
+        .filter(|token| token.token() == pg_query::protobuf::Token::SqlComment)
+        .map(|token| {
+            let start = token.start as usize;
+            let comment = sql
+                .get(start..token.end as usize)
+                .ok_or(ParseError::InvalidTree)?;
+            let body = comment.strip_prefix("--").ok_or(ParseError::InvalidTree)?;
+            Ok((start, body))
+        })
+        .collect()
+}
+
 /// Parse a complete input. A syntax error invalidates the whole batch.
 pub fn parse(sql: &str) -> Result<ParsedSql, ParseError> {
     let tree = pg_query::parse(sql)
