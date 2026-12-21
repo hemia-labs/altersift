@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use altersift_core::Migration;
+use altersift_core::{Migration, Revision};
 use sha2::{Digest, Sha256};
 
 use crate::config::invalid;
@@ -11,9 +11,14 @@ use crate::git::Snapshot;
 
 const MAX_MIGRATION_BYTES: usize = 1024 * 1024;
 
-pub fn load(snapshot: &Snapshot<'_>, directory: &Path) -> io::Result<Vec<Migration>> {
+pub struct Inventory {
+    pub entries: Vec<Migration>,
+    pub sql: Vec<Vec<u8>>,
+}
+
+pub fn load(snapshot: &Snapshot<'_>, directory: &Path, side: Revision) -> io::Result<Inventory> {
     snapshot.check_directory(directory)?;
-    let mut migrations = Vec::new();
+    let mut files = Vec::new();
     for entry in snapshot.files_under(directory) {
         let relative = entry?;
         // A case variant such as ".UP.SQL" must not silently disappear from history.
@@ -28,19 +33,26 @@ pub fn load(snapshot: &Snapshot<'_>, directory: &Path) -> io::Result<Vec<Migrati
             std::str::from_utf8(relative).map_err(|_| invalid("migration paths must be UTF-8"))?;
         let name = relative.rsplit_once('/').map_or(relative, |(_, name)| name);
         let version = parse_version(name)?;
-        let path = directory.join(relative);
+        files.push((version, directory.join(relative)));
+    }
+    // Keep ties for the history validator, with a reproducible order for diagnostics.
+    files.sort_unstable();
+    let mut entries = Vec::with_capacity(files.len());
+    let mut sql = Vec::new();
+    for (version, path) in files {
         let bytes = snapshot
             .read(path.as_os_str().as_encoded_bytes(), MAX_MIGRATION_BYTES)?
             .ok_or_else(|| invalid("missing migration blob"))?;
-        migrations.push(Migration {
+        entries.push(Migration {
             version,
             path,
             sha256: Sha256::digest(&bytes).into(),
         });
+        if side == Revision::Base {
+            sql.push(bytes);
+        }
     }
-    // Keep ties for the history validator, with a reproducible order for diagnostics.
-    migrations.sort_unstable_by(|a, b| a.version.cmp(&b.version).then_with(|| a.path.cmp(&b.path)));
-    Ok(migrations)
+    Ok(Inventory { entries, sql })
 }
 
 fn parse_version(name: &str) -> io::Result<u64> {
@@ -101,6 +113,8 @@ mod tests {
         fs::write(&file, b"uncommitted").unwrap();
 
         let inputs = Inputs::load(&repo.0, "HEAD~1", "HEAD").unwrap();
+        assert_eq!(inputs.base_sql[1], b"SELECT 1;\n");
+        assert_eq!(inputs.base_sql[2], b"SELECT 1;\r\n");
         let base = inputs.base_migrations;
         let head = inputs.head_migrations;
         assert_eq!(

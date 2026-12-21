@@ -17,6 +17,7 @@ version = "0.1.0-dev"
 dependencies = [
  "altersift-core",
  "altersift-parser",
+ "altersift-postgres",
  "altersift-rules",
  "altersift-sandbox",
  "clap",
@@ -40,6 +41,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "altersift-postgres"
+version = "0.1.0-dev"
+dependencies = [
+ "altersift-parser",
+ "altersift-sandbox",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "altersift-rules"
 version = "0.1.0-dev"
 dependencies = [
@@ -51,6 +61,7 @@ dependencies = [
 name = "altersift-sandbox"
 version = "0.1.0-dev"
 dependencies = [
+ "hex",
  "testcontainers",
  "testcontainers-modules",
  "thiserror 2.0.21",

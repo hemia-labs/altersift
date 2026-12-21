@@ -22,6 +22,7 @@ pub struct Inputs<'a> {
     pub head: Snapshot<'a>,
     pub config: Config,
     pub base_migrations: Vec<Migration>,
+    pub base_sql: Vec<Vec<u8>>,
     pub head_migrations: Vec<Migration>,
 }
 
@@ -36,16 +37,17 @@ impl<'a> Inputs<'a> {
         let head = Snapshot::load(root, Revision::Head, head)?;
         let config = trusted_config(&base)?;
         let directory = config.migration_directory();
-        let base_migrations = migrations::load(&base, &directory)
+        let deployed = migrations::load(&base, &directory, Revision::Base)
             .map_err(|e| invalid(format!("--base migrations.directory: {e}")))?;
-        let head_migrations = migrations::load(&head, &directory)
+        let candidate = migrations::load(&head, &directory, Revision::Head)
             .map_err(|e| invalid(format!("--head migrations.directory: {e}")))?;
         Ok(Self {
             base,
             head,
             config,
-            base_migrations,
-            head_migrations,
+            base_migrations: deployed.entries,
+            base_sql: deployed.sql,
+            head_migrations: candidate.entries,
         })
     }
 

@@ -1,5 +1,8 @@
 -- This script is bundled with the binary. Only the bootstrap login runs it.
 CREATE ROLE altersift_migrator LOGIN NOINHERIT;
+-- Keep statements and user-defined messages out of Docker's server logs.
+ALTER ROLE altersift_migrator SET log_min_messages = 'panic';
+ALTER ROLE altersift_migrator SET log_min_error_statement = 'panic';
 CREATE ROLE altersift_reader LOGIN NOINHERIT;
 ALTER ROLE altersift_reader SET default_transaction_read_only = on;
 

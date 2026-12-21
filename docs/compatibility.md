@@ -94,15 +94,15 @@ same local engine, run the opt-in integration tests.
 cargo test --locked -p altersift-cli --test postgres -- --ignored
 ```
 
-The first test runs `diff` and `check` against two temporary commits. For each
+The comparison test runs `diff` and `check` against two temporary commits. For each
 command, Testcontainers waits for the server to start. The CLI runs
 `SHOW server_version_num` via the image's own `psql` on the container's
 Unix socket. The expected value is `170012`. The reported digest identifies
 the multi-platform index used to create the container. The container has
 no external network, published ports or host mounts. Each command still
-exits with `2` until migration and query checks are available.
+exits with `2` while candidate migrations and query checks are pending.
 
-The second test inspects the container and exercises logins on both
+The isolation test inspects the container and exercises logins on both
 `baseline` and `candidate`. The container runs as the `postgres` OS user
 with one CPU, 512 MiB of memory and a limit of 128 processes. It drops
 all Linux capabilities and disallows privilege escalation.
@@ -117,3 +117,10 @@ The test creates synthetic objects with the migration login. It verifies
 that switching to a read-write transaction still leaves the reader unable
 to modify them. A slow statement and a blocked read exercise the two
 PostgreSQL timeouts independently.
+
+The billing test loads the deployed migration and fixture into both databases.
+The reader checks column order, names, types, nullability and a count of one
+invoice in each. The comparison test also exercises numeric migration order
+and changes the candidate fixture and the working tree. Only committed base
+SQL runs. A separate test forces a migration failure in `baseline` and a
+fixture failure in `candidate` and checks that the CLI omits SQL from errors.

@@ -1,4 +1,4 @@
-//! Provision a fresh PostgreSQL server without accepting a database address or user SQL.
+//! Provision a fresh PostgreSQL server without accepting a database address.
 
 mod session;
 
@@ -36,6 +36,8 @@ pub enum SandboxError {
     Provision,
     #[error("cannot verify temporary PostgreSQL session settings")]
     Session,
+    #[error("cannot run the staged SQL file")]
+    Execute,
     #[error("cannot remove the temporary PostgreSQL container")]
     Cleanup,
 }
@@ -65,6 +67,21 @@ fn postgres() -> ContainerRequest<Postgres> {
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Database {
+    Baseline,
+    Candidate,
+}
+
+impl std::fmt::Display for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Baseline => "baseline",
+            Self::Candidate => "candidate",
+        })
+    }
+}
+
 /// Owns both databases. The bootstrap connection is used only for fixed setup SQL.
 pub struct Sandbox {
     container: Container<Postgres>,
@@ -73,13 +90,30 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn start(settings: &SessionSettings) -> Result<Self, SandboxError> {
+        Self::start_with_sql(settings, [])
+    }
+
+    /// Stage files by ordinal without mounting a checkout or passing SQL in argv.
+    pub fn start_with_sql<'a>(
+        settings: &SessionSettings,
+        files: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<Self, SandboxError> {
         // Only use the local Docker socket. Never send Docker credentials over HTTP.
         if std::env::var_os("DOCKER_HOST")
             .is_some_and(|host| !host.as_encoded_bytes().starts_with(b"unix:///"))
         {
             return Err(SandboxError::DockerHost);
         }
-        let request = postgres();
+        let mut request = postgres();
+        for (index, bytes) in files.into_iter().enumerate() {
+            // Only hex enters psql's input language. \gexec sends the decoded
+            // text directly to PostgreSQL, without expanding client commands.
+            let script = format!(
+                "\\o /dev/null\nBEGIN;\nSELECT pg_catalog.convert_from(pg_catalog.decode('{}', 'hex'), 'UTF8') \\gexec\nCOMMIT;\n",
+                hex::encode(bytes)
+            );
+            request = request.with_copy_to(format!("/tmp/input-{index}.sql"), script.into_bytes());
+        }
         let image = request.descriptor();
         let container = request.start().map_err(|_| SandboxError::Start)?;
         match provision(&container, settings) {
@@ -96,6 +130,20 @@ impl Sandbox {
 
     pub fn container_id(&self) -> &str {
         self.container.id()
+    }
+
+    /// Use a fresh migration login so session changes cannot affect the next file.
+    pub fn apply_file(&self, database: Database, index: usize) -> Result<(), SandboxError> {
+        let path = format!("/tmp/input-{index}.sql");
+        self.container
+            .exec(psql(
+                "altersift_migrator",
+                &database.to_string(),
+                "-f",
+                &path,
+            ))
+            .map(|_| ())
+            .map_err(|_| SandboxError::Execute)
     }
 
     pub fn finish(self) -> Result<ServerInfo, SandboxError> {

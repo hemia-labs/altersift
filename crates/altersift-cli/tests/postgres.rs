@@ -21,6 +21,26 @@ fn comparisons_verify_the_live_server_in_their_own_container() {
         .replace("10s", "1250ms")
         .replace("2s", "350ms");
     fs::write(&yaml, &base).unwrap();
+    fs::write(
+        repo.0.join("db/migrations/2_marker.up.sql"),
+        "CREATE TABLE marker (id integer); INSERT INTO marker VALUES (1);",
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("db/migrations/10_check.up.sql"),
+        "ALTER TABLE marker ADD PRIMARY KEY (id); ALTER TABLE marker ADD COLUMN amount integer;",
+    )
+    .unwrap();
+    // The fixture requires both migrations, the restricted login and the first row.
+    fs::write(
+        repo.0.join("db/fixtures/base.sql"),
+        r"INSERT INTO marker (id, amount) VALUES (2, 42);
+          DO $$ BEGIN
+            IF current_user <> 'altersift_migrator' OR (SELECT count(*) FROM marker) <> 2
+            THEN RAISE EXCEPTION 'private_value'; END IF;
+          END $$;",
+    )
+    .unwrap();
     repo.commit("deployed");
     fs::write(
         &yaml,
@@ -31,11 +51,19 @@ fn comparisons_verify_the_live_server_in_their_own_container() {
     )
     .unwrap();
     fs::write(
-        repo.0.join("db/migrations/0002_new.up.sql"),
-        "CREATE TABLE synthetic (id integer);",
+        repo.0.join("db/migrations/11_new.up.sql"),
+        "SELECT * FROM private_value;",
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("db/fixtures/base.sql"),
+        "SELECT * FROM private_value;",
     )
     .unwrap();
     repo.commit("candidate");
+    let migration = repo.0.join("db/migrations/0001_invoices.up.sql");
+    let deployed = fs::read(&migration).unwrap();
+    fs::write(&migration, "SELECT * FROM private_value;").unwrap();
 
     for mode in ["diff", "check"] {
         let output = Command::new(env!("CARGO_BIN_EXE_altersift"))
@@ -57,10 +85,15 @@ fn comparisons_verify_the_live_server_in_their_own_container() {
         assert!(
             log.contains("Verified migration and read-only sessions in baseline and candidate.")
         );
+        assert!(
+            log.contains("Applied --base migrations and fixture to baseline and candidate."),
+            "{log}"
+        );
         assert!(log.contains("SQL checks are pending"));
         assert!(!log.contains("private_value"));
         assert!(!log.contains("invalid-external-target") && !log.contains("CREATE TABLE"));
     }
+    fs::write(migration, deployed).unwrap();
     let expired = Command::new(env!("CARGO_BIN_EXE_altersift"))
         .current_dir(&repo.0)
         .args(["diff", "--base", "HEAD", "--head", "HEAD"])
@@ -269,4 +302,71 @@ fn check_lock_timeout(sandbox: &Sandbox) {
         "55P03",
     );
     assert!(holder.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
+fn billing_starts_with_identical_columns_and_invoice_counts() {
+    let settings = SessionSettings::new(
+        &["public".into()],
+        Duration::from_secs(10),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let history =
+        [include_bytes!("../../../examples/billing/db/migrations/0001_invoices.up.sql").to_vec()];
+    let fixture = include_bytes!("../../../examples/billing/db/fixtures/base.sql");
+    let sandbox = altersift_postgres::load_base(&settings, &history, fixture, || Ok(())).unwrap();
+    for db in ["baseline", "candidate"] {
+        let columns = query(
+            &sandbox,
+            db,
+            READER,
+            "
+            SELECT attname, format_type(atttypid, atttypmod), attnotnull
+              FROM pg_catalog.pg_attribute
+             WHERE attrelid = 'public.invoices'::regclass AND attnum > 0 AND NOT attisdropped
+             ORDER BY attnum",
+        );
+        assert_eq!(
+            columns,
+            "id|bigint|t\ncustomer_name|text|t\ntotal_cents|integer|t\n"
+        );
+        assert_eq!(
+            query(&sandbox, db, READER, "SELECT count(*) FROM public.invoices"),
+            "1\n"
+        );
+    }
+    sandbox.finish().unwrap();
+}
+
+#[test]
+#[ignore = "requires Docker and the pinned PostgreSQL image"]
+fn base_failures_are_incomplete_and_never_echo_sql() {
+    let repo = Repo::billing();
+    for (path, sql, message) in [
+        (
+            "db/fixtures/base.sql",
+            "DO $$ BEGIN IF current_database() = 'candidate' THEN RAISE EXCEPTION 'private_value'; END IF; END $$;",
+            "cannot load the base fixture in candidate",
+        ),
+        (
+            "db/migrations/2_failure.up.sql",
+            "SELECT * FROM private_value;",
+            "cannot apply a base migration in baseline",
+        ),
+    ] {
+        fs::write(repo.0.join(path), sql).unwrap();
+        repo.commit("failure");
+        let result = Command::new(env!("CARGO_BIN_EXE_altersift"))
+            .current_dir(&repo.0)
+            .args(["check", "--base", "HEAD", "--head", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        let log = String::from_utf8(result.stderr).unwrap();
+        assert!(!log.contains("private_value") && !log.contains("Applied --base"));
+        assert!(log.contains(message), "{log}");
+    }
 }

@@ -45,6 +45,19 @@ impl ParsedSql {
     pub fn statement_count(&self) -> usize {
         self.tree.stmts.len()
     }
+
+    /// A file managed as one transaction cannot take over the transaction
+    /// or require a separate data stream on the client connection.
+    pub fn requires_transaction_control_or_copy_stream(&self) -> bool {
+        use pg_query::NodeEnum;
+        self.tree.stmts.iter().any(|raw| {
+            match raw.stmt.as_deref().and_then(|stmt| stmt.node.as_ref()) {
+                Some(NodeEnum::TransactionStmt(_)) | None => true,
+                Some(NodeEnum::CopyStmt(copy)) => copy.filename.is_empty(),
+                _ => false,
+            }
+        })
+    }
 }
 
 /// Parse a complete input. A syntax error invalidates the whole batch.

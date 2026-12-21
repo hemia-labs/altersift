@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use altersift_core::{Coverage, Revision, RunResult, RunStatus};
+use altersift_postgres::{LoadError, load_base};
 use altersift_rules::history;
-use altersift_sandbox::Sandbox;
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use inputs::{Inputs, Mode};
 
@@ -54,9 +54,9 @@ enum Command {
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
     },
-    /// Validate Git migration history and start temporary PostgreSQL 17 with Docker
+    /// Validate Git history and load base SQL into temporary PostgreSQL 17 with Docker
     Diff(Comparison),
-    /// Validate history, collect query contracts and start temporary PostgreSQL 17 with Docker
+    /// Validate history, collect contracts and load base SQL into PostgreSQL 17 with Docker
     Check {
         #[command(flatten)]
         comparison: Comparison,
@@ -151,7 +151,7 @@ fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
         );
     }
     let threshold = inputs.config.failure_threshold();
-    let coverage = match inputs.evidence(mode) {
+    let fixture = match inputs.evidence(mode) {
         Ok(evidence) => {
             eprintln!(
                 "Loaded --base policy (threshold {threshold:?}) and fixture ({} bytes).",
@@ -164,27 +164,34 @@ fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
                     contracts.head.len()
                 );
             }
-            Coverage::Complete
+            Some(evidence.fixture)
         }
         Err(error) => {
             eprintln!("error: altersift {name}: {error}");
-            Coverage::Incomplete
+            None
         }
     };
     let coverage = if started.elapsed() >= inputs.config.run_timeout {
         eprintln!("error: altersift {name}: run timeout exceeded");
         Coverage::Incomplete
+    } else if fixture.is_some() {
+        Coverage::Complete
     } else {
-        coverage
+        Coverage::Incomplete
     };
     let result = RunResult { coverage, findings };
-    match result.status(threshold) {
-        RunStatus::Pass => probe_postgres(name, &inputs.config, started),
-        blocked => blocked,
+    match (result.status(threshold), fixture) {
+        (RunStatus::Pass, Some(fixture)) => prepare_postgres(name, &inputs, &fixture, started),
+        (blocked, _) => blocked,
     }
 }
 
-fn probe_postgres(name: &str, config: &config::Config, started: Instant) -> RunStatus {
+fn prepare_postgres(
+    name: &str,
+    inputs: &Inputs<'_>,
+    fixture: &[u8],
+    started: Instant,
+) -> RunStatus {
     // The CLI runs one comparison per process. Leave removal to the owner of
     // the container, even if a signal arrives while PostgreSQL is starting.
     static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -194,15 +201,21 @@ fn probe_postgres(name: &str, config: &config::Config, started: Instant) -> RunS
             return RunStatus::Incomplete;
         }
     }
-    let server = match Sandbox::start(&config.session).and_then(Sandbox::finish) {
-        Ok(_) if INTERRUPTED.load(Ordering::SeqCst) => {
-            eprintln!("error: altersift {name}: PostgreSQL check interrupted");
-            return RunStatus::Incomplete;
+    let check_run = || {
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            Err(LoadError::Interrupted)
+        } else if started.elapsed() >= inputs.config.run_timeout {
+            Err(LoadError::Timeout)
+        } else {
+            Ok(())
         }
-        Ok(_) if started.elapsed() >= config.run_timeout => {
-            eprintln!("error: altersift {name}: run timeout exceeded");
-            return RunStatus::Incomplete;
-        }
+    };
+    let server = match load_base(&inputs.config.session, &inputs.base_sql, fixture, check_run)
+        .and_then(|sandbox| {
+            let info = sandbox.finish()?;
+            check_run()?;
+            Ok(info)
+        }) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("error: altersift {name}: {error}");
@@ -218,6 +231,7 @@ fn probe_postgres(name: &str, config: &config::Config, started: Instant) -> RunS
     );
 
     eprintln!("Verified migration and read-only sessions in baseline and candidate.");
+    eprintln!("Applied --base migrations and fixture to baseline and candidate.");
     eprintln!("error: 'altersift {name}' is not implemented in full. SQL checks are pending.");
     RunStatus::Incomplete
 }
