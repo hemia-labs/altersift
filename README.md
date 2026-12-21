@@ -28,8 +28,9 @@ to deployed migrations, list new versions and collect SQL queries by service.
 
 **In development.** Git comparisons load the deployed migrations and synthetic
 data into two temporary PostgreSQL databases and apply new migrations to
-`candidate`. They exit with `2` (incomplete) while schema and query checks
-are pending.
+`candidate`. A confirmed migration failure blocks the comparison. Successful
+migrations still leave the comparison incomplete until schema and query
+checks are available.
 
 ## Try the billing example
 
@@ -188,9 +189,10 @@ The directive applies only to that migration, including when replayed from
 the deployed history. The fixture always runs in its own transaction.
 
 Supply direct UTF-8 SQL. Client commands, explicit transaction control and
-`COPY` streams are unsupported. A load failure stops the comparison with
-code `2`. AlterSift removes the container after the run and reports the
-server version and image digest on success. It accepts no database URL.
+`COPY` streams are unsupported. A failure to load the deployed migrations
+or fixture stops the comparison with code `2`. AlterSift removes the
+container after the run and reports the server version and image digest
+on success. It accepts no database URL.
 If Docker or the pinned image is unavailable, the command exits with `2`.
 
 Both databases use UTC and the base commit's `postgres.search_path`.
@@ -227,12 +229,26 @@ of the original Git bytes. Changes to line endings count as edits.
 | `H001` | A deployed migration changed, moved or disappeared. | Restore its original path and contents. Put corrections in a new migration. |
 | `H002` | A version repeats in either commit, or a new version precedes a deployed one. | Give each new migration a unique version above the deployed maximum. |
 
+### Migration failures
+
+When PostgreSQL rejects a new migration, AlterSift stops at the first
+failure and reports `M001` with the SQLSTATE, the committed path in
+`--head`, the starting line and the one-based statement number within that
+file. A deferred constraint can fail at `COMMIT`. In that case the diagnostic
+identifies the file and `COMMIT` without guessing which statement caused it.
+The CLI omits SQL text, row values and server messages.
+
+Both commands mark schema comparison as skipped. `check` also marks query
+validation and invariant checks as skipped. These dependent steps leave the
+blocking exit code at `1`. An independent failure such as a cleanup error
+takes priority and returns `2` while preserving the finding.
+
 ### Exit codes
 
 | Code | Meaning today |
 | --- | --- |
 | `0` | Lint completed without errors. Successful initialization, configuration validation, help and version output also return `0`. |
-| `1` | A lint error or history violation blocks the review and all required inputs are available. |
+| `1` | A lint error, history violation or confirmed SQL failure in a new migration blocks the review. |
 | `2` | Invalid arguments, unavailable inputs, unsupported operations, a timeout or pending checks. Incomplete coverage takes priority over `1` and preserves existing findings. |
 
 ## Development

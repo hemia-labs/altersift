@@ -16,9 +16,9 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use altersift_core::{Coverage, Revision, RunResult, RunStatus};
+use altersift_core::{Coverage, Migration, Revision, RunResult, RunStatus};
 use altersift_postgres::{LoadError, load_base};
-use altersift_rules::history;
+use altersift_rules::{history, migration};
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use inputs::{Inputs, Mode};
 
@@ -29,7 +29,7 @@ use inputs::{Inputs, Mode};
     arg_required_else_help = true,
     args_conflicts_with_subcommands = true,
     override_usage = "altersift <COMMAND> [ARGS]...\n       altersift --help\n       altersift --version",
-    after_help = "Lint errors and history violations exit with code 1. Incomplete checks exit with code 2."
+    after_help = "Lint errors, history violations and confirmed migration failures exit with code 1. Incomplete checks exit with code 2."
 )]
 struct Cli {
     /// Print version
@@ -108,12 +108,25 @@ fn main() -> ExitCode {
     exit_code(status)
 }
 
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Diff => "diff",
+            Self::Check => "check",
+        }
+    }
+
+    fn delta_dependents(self) -> &'static [&'static str] {
+        match self {
+            Self::Diff => &["schema comparison"],
+            Self::Check => &["schema comparison", "query validation", "invariant checks"],
+        }
+    }
+}
+
 fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
     let started = Instant::now();
-    let name = match mode {
-        Mode::Diff => "diff",
-        Mode::Check => "check",
-    };
+    let name = mode.name();
     let inputs = match Inputs::load(Path::new("."), &comparison.base, &comparison.head) {
         Ok(inputs) => inputs,
         Err(error) => {
@@ -181,17 +194,18 @@ fn compare(mode: Mode, comparison: Comparison) -> RunStatus {
     };
     let result = RunResult { coverage, findings };
     match (result.status(threshold), fixture) {
-        (RunStatus::Pass, Some(fixture)) => prepare_postgres(name, &inputs, &fixture, started),
+        (RunStatus::Pass, Some(fixture)) => prepare_postgres(mode, &inputs, &fixture, started),
         (blocked, _) => blocked,
     }
 }
 
 fn prepare_postgres(
-    name: &str,
+    mode: Mode,
     inputs: &Inputs<'_>,
     fixture: &[u8],
     started: Instant,
 ) -> RunStatus {
+    let name = mode.name();
     // The CLI runs one comparison per process. Leave removal to the owner of
     // the container, even if a signal arrives while PostgreSQL is starting.
     static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -210,20 +224,35 @@ fn prepare_postgres(
             Ok(())
         }
     };
-    let server = match load_base(
+    let loaded = match load_base(
         &inputs.config.session,
         &inputs.base_sql,
         fixture,
         &inputs.delta_sql,
         check_run,
-    )
-    .and_then(|loaded| {
-        let applied = loaded.apply_delta(check_run);
-        let info = loaded.sandbox.finish()?;
-        applied?;
-        check_run()?;
-        Ok(info)
-    }) {
+    ) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("error: altersift {name}: {error}");
+            return RunStatus::Incomplete;
+        }
+    };
+    let applied = loaded.apply_delta(check_run);
+    // A failed cleanup or deadline must not discard a confirmed SQL rejection.
+    let finished = loaded
+        .sandbox
+        .finish()
+        .map_err(LoadError::from)
+        .and_then(|info| {
+            check_run()?;
+            Ok(info)
+        });
+    let delta = &inputs.head_migrations[inputs.base_migrations.len()..];
+    if let Err(error) = applied {
+        let result = report_delta_error(mode, delta, error, finished.err());
+        return result.status(inputs.config.failure_threshold());
+    }
+    let server = match finished {
         Ok(server) => server,
         Err(error) => {
             eprintln!("error: altersift {name}: {error}");
@@ -248,6 +277,46 @@ fn prepare_postgres(
     RunStatus::Incomplete
 }
 
+fn report_delta_error(
+    mode: Mode,
+    delta: &[Migration],
+    error: LoadError,
+    completion_error: Option<LoadError>,
+) -> RunResult {
+    let mut result = RunResult {
+        coverage: Coverage::Complete,
+        findings: Vec::new(),
+    };
+    let name = mode.name();
+    if let LoadError::Delta {
+        file_index,
+        statement,
+        line,
+        ref sqlstate,
+    } = error
+    {
+        let finding = migration::failure(&delta[file_index], statement, line, sqlstate);
+        let path = finding.primary.path.escape_debug();
+        let suffix = statement.map_or_else(String::new, |_| format!(":{line}"));
+        eprintln!(
+            "error: {} (--head) {path}{suffix} SQLSTATE {sqlstate}: {} {}",
+            finding.code, finding.message, finding.advice
+        );
+        for stage in mode.delta_dependents() {
+            eprintln!("skipped: {stage} (depends on the failed migration)");
+        }
+        result.findings.push(finding);
+    } else {
+        eprintln!("error: altersift {name}: {error}");
+        result.coverage = Coverage::Incomplete;
+    }
+    if let Some(other) = completion_error.filter(|other| *other != error) {
+        eprintln!("error: altersift {name}: {other}");
+        result.coverage = Coverage::Incomplete;
+    }
+    result
+}
+
 fn exit_code(status: RunStatus) -> ExitCode {
     match status {
         RunStatus::Pass => ExitCode::SUCCESS,
@@ -265,5 +334,31 @@ mod tests {
         assert_eq!(exit_code(RunStatus::Pass), ExitCode::from(0));
         assert_eq!(exit_code(RunStatus::Fail), ExitCode::from(1));
         assert_eq!(exit_code(RunStatus::Incomplete), ExitCode::from(2));
+    }
+
+    #[test]
+    fn cleanup_failure_preserves_the_confirmed_migration_failure() {
+        let delta = [Migration {
+            version: 2,
+            path: "db/migrations/2_change.up.sql".into(),
+            sha256: [0; 32],
+        }];
+        let result = report_delta_error(
+            Mode::Check,
+            &delta,
+            LoadError::Delta {
+                file_index: 0,
+                statement: Some(2),
+                line: 4,
+                sqlstate: "23505".into(),
+            },
+            Some(altersift_sandbox::SandboxError::Cleanup.into()),
+        );
+        assert_eq!(result.findings.len(), 1);
+        assert_eq!(result.findings[0].code, "M001");
+        assert_eq!(
+            result.status(altersift_core::Severity::Error),
+            RunStatus::Incomplete
+        );
     }
 }

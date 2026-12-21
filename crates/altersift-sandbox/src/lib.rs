@@ -1,7 +1,9 @@
 //! Provision a fresh PostgreSQL server without accepting a database address.
 
+mod script;
 mod session;
 
+pub use script::SqlFile;
 pub use session::{SessionSettings, SettingsError};
 
 use testcontainers::{
@@ -38,6 +40,12 @@ pub enum SandboxError {
     Session,
     #[error("cannot run the staged SQL file")]
     Execute,
+    #[error("PostgreSQL rejected the staged file (SQLSTATE {sqlstate})")]
+    Sql {
+        /// One-based ordinal, or None for the file's final COMMIT.
+        statement: Option<usize>,
+        sqlstate: String,
+    },
     #[error("cannot remove the temporary PostgreSQL container")]
     Cleanup,
 }
@@ -102,7 +110,7 @@ impl Sandbox {
     /// Stage files by ordinal without mounting a checkout or passing SQL in argv.
     pub fn start_with_sql<'a>(
         settings: &SessionSettings,
-        files: impl IntoIterator<Item = (&'a [u8], Transaction)>,
+        files: impl IntoIterator<Item = SqlFile<'a>>,
     ) -> Result<Self, SandboxError> {
         // Only use the local Docker socket. Never send Docker credentials over HTTP.
         if std::env::var_os("DOCKER_HOST")
@@ -111,18 +119,8 @@ impl Sandbox {
             return Err(SandboxError::DockerHost);
         }
         let mut request = postgres();
-        for (index, (bytes, transaction)) in files.into_iter().enumerate() {
-            let (begin, commit) = match transaction {
-                Transaction::PerFile => ("BEGIN;\n", "COMMIT;\n"),
-                Transaction::Autocommit => ("", ""),
-            };
-            // Only hex enters psql's input language. \gexec sends the decoded
-            // text directly to PostgreSQL, without expanding client commands.
-            let script = format!(
-                "\\o /dev/null\n{begin}SELECT pg_catalog.convert_from(pg_catalog.decode('{}', 'hex'), 'UTF8') \\gexec\n{commit}",
-                hex::encode(bytes)
-            );
-            request = request.with_copy_to(format!("/tmp/input-{index}.sql"), script.into_bytes());
+        for (index, file) in files.into_iter().enumerate() {
+            request = request.with_copy_to(format!("/tmp/input-{index}.sql"), file.script());
         }
         let image = request.descriptor();
         let container = request.start().map_err(|_| SandboxError::Start)?;
@@ -145,15 +143,21 @@ impl Sandbox {
     /// Use a fresh migration login so session changes cannot affect the next file.
     pub fn apply_file(&self, database: Database, index: usize) -> Result<(), SandboxError> {
         let path = format!("/tmp/input-{index}.sql");
-        self.container
+        let mut result = self
+            .container
             .exec(psql(
                 "altersift_migrator",
                 &database.to_string(),
                 "-f",
                 &path,
             ))
-            .map(|_| ())
-            .map_err(|_| SandboxError::Execute)
+            .map_err(|_| SandboxError::Execute)?;
+        let stdout = result.stdout_to_vec().map_err(|_| SandboxError::Execute)?;
+        if stdout == b"ok\n" {
+            return Ok(());
+        }
+        let stderr = result.stderr_to_vec().map_err(|_| SandboxError::Execute)?;
+        Err(script::failure(&path, &stdout, &stderr))
     }
 
     pub fn finish(self) -> Result<ServerInfo, SandboxError> {

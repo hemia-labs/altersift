@@ -6,7 +6,7 @@ mod operations;
 mod source;
 
 pub use operations::{Operation, OperationKind, QualifiedName, parse_operations};
-pub use source::SourceSpan;
+pub use source::{SourceSpan, StatementSpan};
 
 #[cfg(test)]
 mod tests;
@@ -88,4 +88,19 @@ pub fn parse(sql: &str) -> Result<ParsedSql, ParseError> {
         })?
         .protobuf;
     ParsedSql::new(tree)
+}
+
+/// Keep statement boundaries from the same parse as the batch validation.
+/// One statement can produce more than one migration operation.
+pub fn parse_statements(sql: &str) -> Result<(ParsedSql, Vec<StatementSpan>), ParseError> {
+    let parsed = parse(sql)?;
+    let scan = pg_query::scan(sql).map_err(|_| ParseError::InvalidTree)?;
+    let mut source = source::Source::new(sql, &scan.tokens);
+    let spans = parsed
+        .tree
+        .stmts
+        .iter()
+        .map(|raw| source.statement(raw))
+        .collect::<Result<_, _>>()?;
+    Ok((parsed, spans))
 }

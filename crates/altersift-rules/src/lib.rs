@@ -2,3 +2,4 @@
 
 pub mod history;
 pub mod lint;
+pub mod migration;

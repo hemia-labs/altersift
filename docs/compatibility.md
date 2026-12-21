@@ -129,3 +129,14 @@ The failure tests check that a concurrent index needs the autocommit
 directive and that a failed transactional file leaves earlier files committed
 and later files untouched. They also exercise migration and fixture errors
 without exposing SQL in CLI output.
+
+The migration diagnostic test forces a duplicate key in statement 2 of
+the second new file. Both commands must report a single `M001` with
+SQLSTATE `23505` and the original line, even with CRLF, a notice and a
+function body containing semicolons. Other tests distinguish a deferred
+constraint error at `COMMIT` from a statement timeout (`57014`, exit `2`).
+
+The pinned image runs each new statement through `psql` with
+`VERBOSITY=sqlstate`. The client emits a separate failure marker for
+the statement or commit. Missing or malformed diagnostics leave coverage
+incomplete. Repeat these tests before updating the image.

@@ -1,6 +1,7 @@
 //! Replay the trusted base on both sides, then advance only the candidate.
 
-use altersift_sandbox::{Database, Sandbox, SandboxError, SessionSettings, Transaction};
+use altersift_parser::StatementSpan;
+use altersift_sandbox::{Database, Sandbox, SandboxError, SessionSettings, SqlFile, Transaction};
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -15,8 +16,17 @@ pub enum LoadError {
         "use -- altersift:transaction=off only on the first line of a single-statement migration"
     )]
     Directive,
-    #[error("cannot apply a new migration in candidate")]
-    Delta,
+    #[error("new migration failed in candidate (SQLSTATE {sqlstate})")]
+    Delta {
+        /// Zero-based index in the validated suffix.
+        file_index: usize,
+        /// One-based statement number, or None for a deferred failure at COMMIT.
+        statement: Option<usize>,
+        line: usize,
+        sqlstate: String,
+    },
+    #[error("PostgreSQL could not complete the migration (SQLSTATE {0})")]
+    Operational(String),
     #[error("PostgreSQL check interrupted")]
     Interrupted,
     #[error("run timeout exceeded")]
@@ -27,16 +37,17 @@ pub enum LoadError {
     Fixture(Database),
 }
 
-fn validate(bytes: &[u8]) -> Result<Transaction, LoadError> {
+fn validate(bytes: &[u8]) -> Result<(Transaction, Vec<StatementSpan>), LoadError> {
     let sql = std::str::from_utf8(bytes).map_err(|_| LoadError::InvalidSql)?;
-    let parsed = altersift_parser::parse(sql).map_err(|_| LoadError::InvalidSql)?;
+    let (parsed, spans) =
+        altersift_parser::parse_statements(sql).map_err(|_| LoadError::InvalidSql)?;
     if parsed.requires_transaction_control_or_copy_stream() {
         return Err(LoadError::Unsupported);
     }
     // The scanner returns the text after the two dashes, including its leading space.
     const KEY: &str = "altersift:transaction";
     if !sql.contains(KEY) {
-        return Ok(Transaction::PerFile);
+        return Ok((Transaction::PerFile, spans));
     }
     let mut mode = Transaction::PerFile;
     for (start, comment) in
@@ -53,14 +64,15 @@ fn validate(bytes: &[u8]) -> Result<Transaction, LoadError> {
         }
         mode = Transaction::Autocommit;
     }
-    Ok(mode)
+    Ok((mode, spans))
 }
 
 /// Both databases are at the same revision. The owner must call
 /// `sandbox.finish()` even when applying the delta fails.
 pub struct LoadedBase {
     pub sandbox: Sandbox,
-    delta: std::ops::Range<usize>,
+    delta_start: usize,
+    delta_lines: Vec<Vec<usize>>,
 }
 
 impl LoadedBase {
@@ -68,14 +80,41 @@ impl LoadedBase {
         &self,
         check_run: impl Fn() -> Result<(), LoadError>,
     ) -> Result<(), LoadError> {
-        for index in self.delta.clone() {
+        for (file_index, lines) in self.delta_lines.iter().enumerate() {
             check_run()?;
-            self.sandbox
-                .apply_file(Database::Candidate, index)
-                .map_err(|_| LoadError::Delta)?;
+            match self
+                .sandbox
+                .apply_file(Database::Candidate, self.delta_start + file_index)
+            {
+                Ok(()) => {}
+                Err(SandboxError::Sql {
+                    statement,
+                    sqlstate,
+                }) => {
+                    // A timeout, lost connection or server failure leaves coverage incomplete.
+                    if operational(&sqlstate) {
+                        return Err(LoadError::Operational(sqlstate));
+                    }
+                    let line = match statement {
+                        Some(n) => *lines.get(n - 1).ok_or(SandboxError::Execute)?,
+                        None => 1, // A deferred check belongs to the whole file.
+                    };
+                    return Err(LoadError::Delta {
+                        file_index,
+                        statement,
+                        line,
+                        sqlstate,
+                    });
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok(())
     }
+}
+
+fn operational(sqlstate: &str) -> bool {
+    matches!(sqlstate.get(..2), Some("08" | "53" | "57" | "58" | "XX")) || sqlstate == "55P03"
 }
 
 /// The caller supplies the validated history and its new suffix in numeric
@@ -94,15 +133,24 @@ pub fn load_base(
         .chain([fixture])
         .chain(delta.iter().map(Vec::as_slice));
     let mut files = Vec::with_capacity(migrations.len() + 1 + delta.len());
+    let mut delta_lines = Vec::with_capacity(delta.len());
     for (index, bytes) in inputs.enumerate() {
         check_run()?;
-        let transaction = validate(bytes)?;
+        let (transaction, spans) = validate(bytes)?;
         if index == fixture_index && transaction != Transaction::PerFile {
             return Err(LoadError::Directive);
         }
-        files.push((bytes, transaction));
+        let statements = if index > fixture_index {
+            delta_lines.push(spans.iter().map(|span| span.line).collect());
+            spans.into_iter().map(|span| &bytes[span.bytes]).collect()
+        } else {
+            vec![bytes]
+        };
+        files.push(SqlFile {
+            statements,
+            transaction,
+        });
     }
-    let delta = fixture_index + 1..files.len();
     check_run()?;
     let sandbox = Sandbox::start_with_sql(settings, files)?;
     let replay = |database| {
@@ -124,7 +172,11 @@ pub fn load_base(
             return Err(error);
         }
     }
-    Ok(LoadedBase { sandbox, delta })
+    Ok(LoadedBase {
+        sandbox,
+        delta_start: fixture_index + 1,
+        delta_lines,
+    })
 }
 
 #[cfg(test)]
@@ -166,7 +218,10 @@ mod tests {
             "SELECT 1 -- trailing",
         ] {
             let file = format!("{off}\r\n{sql}");
-            assert_eq!(validate(file.as_bytes()), Ok(Transaction::Autocommit));
+            assert_eq!(
+                validate(file.as_bytes()).unwrap().0,
+                Transaction::Autocommit
+            );
         }
         for file in [
             format!("{off}\n-- empty\n;"),
@@ -184,6 +239,18 @@ mod tests {
     #[test]
     fn quoted_or_nested_directive_text_cannot_change_the_default() {
         let file = b"SELECT $$\n-- altersift:transaction=off\n$$; /* -- altersift:transaction=off */ SELECT 2;";
-        assert_eq!(validate(file), Ok(Transaction::PerFile));
+        assert_eq!(validate(file).unwrap().0, Transaction::PerFile);
+    }
+
+    #[test]
+    fn operational_failures_are_not_migration_findings() {
+        for state in [
+            "57014", "55P03", "08006", "53100", "57P01", "58030", "XX000",
+        ] {
+            assert!(operational(state));
+        }
+        for state in ["23505", "42P01", "25001", "P0001"] {
+            assert!(!operational(state));
+        }
     }
 }

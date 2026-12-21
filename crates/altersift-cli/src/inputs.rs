@@ -12,6 +12,7 @@ use crate::migrations;
 
 const MAX_FIXTURE_BYTES: usize = 1024 * 1024;
 
+#[derive(Clone, Copy)]
 pub enum Mode {
     Diff,
     Check,

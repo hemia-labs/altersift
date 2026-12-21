@@ -390,7 +390,15 @@ fn a_failed_file_rolls_back_without_undoing_prior_files_or_running_later_ones() 
         b"INSERT INTO marker VALUES (4);".to_vec(),
     ];
     let loaded = load_base(&settings(), &history, b"", &delta, || Ok(())).unwrap();
-    assert_eq!(loaded.apply_delta(|| Ok(())), Err(LoadError::Delta));
+    assert_eq!(
+        loaded.apply_delta(|| Ok(())),
+        Err(LoadError::Delta {
+            file_index: 1,
+            statement: Some(2),
+            line: 1,
+            sqlstate: "23505".into(),
+        })
+    );
     let count = "SELECT count(*) FROM marker";
     assert_eq!(query(&loaded.sandbox, "baseline", READER, count), "0\n");
     assert_eq!(query(&loaded.sandbox, "candidate", READER, count), "2\n");
@@ -399,7 +407,7 @@ fn a_failed_file_rolls_back_without_undoing_prior_files_or_running_later_ones() 
 
 #[test]
 #[ignore = "requires Docker and the pinned PostgreSQL image"]
-fn concurrent_index_without_the_directive_fails_as_an_incomplete_comparison() {
+fn concurrent_index_without_the_directive_blocks_the_comparison() {
     let repo = Repo::billing();
     repo.commit("deployed");
     fs::write(
@@ -418,9 +426,10 @@ fn concurrent_index_without_the_directive_fails_as_an_incomplete_comparison() {
         .output()
         .unwrap();
     let log = String::from_utf8(result.stderr).unwrap();
-    assert_eq!(result.status.code(), Some(2));
+    assert_eq!(result.status.code(), Some(1));
     assert!(result.stdout.is_empty());
-    assert!(log.contains("cannot apply a new migration in candidate"));
+    assert!(log.contains("M001 (--head) db/migrations/3_index.up.sql:1 SQLSTATE 25001"));
+    assert!(log.contains("statement 1 of migration 3"));
     assert!(!log.contains("private_value") && !log.contains("CREATE INDEX"));
     assert!(!log.contains("New migrations applied") && !log.contains("SQL checks are pending"));
 }
@@ -453,5 +462,101 @@ fn base_failures_are_incomplete_and_never_echo_sql() {
         let log = String::from_utf8(result.stderr).unwrap();
         assert!(!log.contains("private_value") && !log.contains("Applied --base"));
         assert!(log.contains(message), "{log}");
+        assert!(!log.contains("M001") && !log.contains("skipped:"));
     }
+}
+
+fn compare_delta(repo: &Repo, mode: &str, expected: i32) -> String {
+    let result = Command::new(env!("CARGO_BIN_EXE_altersift"))
+        .current_dir(&repo.0)
+        .args([mode, "--base", "HEAD~1", "--head", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(expected));
+    assert!(result.stdout.is_empty());
+    let log = String::from_utf8(result.stderr).unwrap();
+    for secret in [
+        "private_value",
+        "INSERT INTO",
+        "SELECT ",
+        "psql:",
+        "DETAIL:",
+        "CONTEXT:",
+    ] {
+        assert!(!log.contains(secret));
+    }
+    assert!(!log.contains("New migrations applied") && !log.contains("SQL checks are pending"));
+    log
+}
+
+#[test]
+#[ignore = "requires Docker and the pinned PostgreSQL image"]
+fn only_the_first_failed_statement_is_reported_and_dependents_are_skipped() {
+    let repo = Repo::billing();
+    repo.commit("deployed");
+    let dir = repo.0.join("db/migrations");
+    fs::write(
+        dir.join("2_marker.up.sql"),
+        "CREATE TABLE marker (id integer);",
+    )
+    .unwrap();
+    let failure = dir.join("10_change.up.sql");
+    fs::write(
+        &failure,
+        concat!(
+            "-- UTF-8 é;\r\n",
+            "DO $$ BEGIN RAISE NOTICE 'private_value;'; PERFORM 1; END $$;\r\n",
+            "/* not a statement; */\r\n",
+            "INSERT INTO invoices VALUES (1, 'private_value', 0);\r\n",
+            "SELECT 1/0;",
+        ),
+    )
+    .unwrap();
+    fs::write(dir.join("11_later.up.sql"), "SELECT * FROM private_value;").unwrap();
+    repo.commit("candidate");
+    fs::write(failure, "SELECT 1;").unwrap();
+    for mode in ["diff", "check"] {
+        let log = compare_delta(&repo, mode, 1);
+        assert_eq!(log.matches("M001").count(), 1);
+        assert!(log.contains("M001 (--head) db/migrations/10_change.up.sql:4 SQLSTATE 23505"));
+        assert!(log.contains("statement 2 of migration 10"));
+        assert!(!log.contains("22012") && !log.contains("42P01") && !log.contains("25P02"));
+        assert!(log.contains("skipped: schema comparison"));
+        for stage in ["query validation", "invariant checks"] {
+            assert_eq!(log.contains(&format!("skipped: {stage}")), mode == "check");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Docker and the pinned PostgreSQL image"]
+fn deferred_constraint_failure_is_attributed_to_commit() {
+    let repo = Repo::billing();
+    repo.commit("deployed");
+    fs::write(
+        repo.0.join("db/migrations/2_deferred.up.sql"),
+        "CREATE TABLE marker (id integer UNIQUE DEFERRABLE INITIALLY DEFERRED);
+         INSERT INTO marker VALUES (1), (1);",
+    )
+    .unwrap();
+    repo.commit("candidate");
+    let log = compare_delta(&repo, "check", 1);
+    assert!(log.contains("M001") && log.contains("SQLSTATE 23505"));
+    assert!(log.contains("COMMIT of migration 2") && !log.contains("rejected statement"));
+}
+
+#[test]
+#[ignore = "requires Docker and the pinned PostgreSQL image"]
+fn a_statement_timeout_is_incomplete_not_a_confirmed_sql_regression() {
+    let repo = Repo::billing();
+    repo.commit("deployed");
+    fs::write(
+        repo.0.join("db/migrations/2_slow.up.sql"),
+        "SET LOCAL statement_timeout = '100ms'; SELECT pg_sleep(3);",
+    )
+    .unwrap();
+    repo.commit("candidate");
+    let log = compare_delta(&repo, "check", 2);
+    assert!(log.contains("SQLSTATE 57014"));
+    assert!(!log.contains("M001"));
 }
