@@ -27,10 +27,6 @@ pub enum LoadError {
     },
     #[error("PostgreSQL could not complete the migration (SQLSTATE {0})")]
     Operational(String),
-    #[error("PostgreSQL check interrupted")]
-    Interrupted,
-    #[error("run timeout exceeded")]
-    Timeout,
     #[error("cannot apply a base migration in {0}")]
     Migration(Database),
     #[error("cannot load the base fixture in {0}")]
@@ -78,14 +74,14 @@ pub struct LoadedBase {
 impl LoadedBase {
     pub fn apply_delta(
         &self,
-        check_run: impl Fn() -> Result<(), LoadError>,
+        check_run: impl Fn() -> Result<(), SandboxError>,
     ) -> Result<(), LoadError> {
         for (file_index, lines) in self.delta_lines.iter().enumerate() {
-            check_run()?;
-            match self
-                .sandbox
-                .apply_file(Database::Candidate, self.delta_start + file_index)
-            {
+            match self.sandbox.apply_file(
+                Database::Candidate,
+                self.delta_start + file_index,
+                &check_run,
+            ) {
                 Ok(()) => {}
                 Err(SandboxError::Sql {
                     statement,
@@ -124,7 +120,7 @@ pub fn load_base(
     migrations: &[Vec<u8>],
     fixture: &[u8],
     delta: &[Vec<u8>],
-    check_run: impl Fn() -> Result<(), LoadError>,
+    check_run: impl Fn() -> Result<(), SandboxError>,
 ) -> Result<LoadedBase, LoadError> {
     let fixture_index = migrations.len();
     let inputs = migrations
@@ -151,18 +147,21 @@ pub fn load_base(
             transaction,
         });
     }
-    check_run()?;
-    let sandbox = Sandbox::start_with_sql(settings, files)?;
+    let sandbox = Sandbox::start_with_sql(settings, files, &check_run)?;
     let replay = |database| {
         for index in 0..=fixture_index {
-            check_run()?;
-            if sandbox.apply_file(database, index).is_err() {
-                return Err(if index == fixture_index {
-                    LoadError::Fixture(database)
-                } else {
-                    LoadError::Migration(database)
-                });
-            }
+            sandbox
+                .apply_file(database, index, &check_run)
+                .map_err(|error| match error {
+                    SandboxError::Sql { .. } | SandboxError::Execute => {
+                        if index == fixture_index {
+                            LoadError::Fixture(database)
+                        } else {
+                            LoadError::Migration(database)
+                        }
+                    }
+                    other => other.into(),
+                })?;
         }
         Ok(())
     };

@@ -19,6 +19,7 @@ use std::time::Instant;
 use altersift_core::{Coverage, Migration, Revision, RunResult, RunStatus};
 use altersift_postgres::{LoadError, load_base};
 use altersift_rules::{history, migration};
+use altersift_sandbox::SandboxError;
 use clap::{Args, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use inputs::{Inputs, Mode};
 
@@ -217,9 +218,9 @@ fn prepare_postgres(
     }
     let check_run = || {
         if INTERRUPTED.load(Ordering::SeqCst) {
-            Err(LoadError::Interrupted)
+            Err(SandboxError::Interrupted)
         } else if started.elapsed() >= inputs.config.run_timeout {
-            Err(LoadError::Timeout)
+            Err(SandboxError::Timeout)
         } else {
             Ok(())
         }
@@ -343,22 +344,24 @@ mod tests {
             path: "db/migrations/2_change.up.sql".into(),
             sha256: [0; 32],
         }];
-        let result = report_delta_error(
-            Mode::Check,
-            &delta,
-            LoadError::Delta {
-                file_index: 0,
-                statement: Some(2),
-                line: 4,
-                sqlstate: "23505".into(),
-            },
-            Some(altersift_sandbox::SandboxError::Cleanup.into()),
-        );
-        assert_eq!(result.findings.len(), 1);
-        assert_eq!(result.findings[0].code, "M001");
-        assert_eq!(
-            result.status(altersift_core::Severity::Error),
-            RunStatus::Incomplete
-        );
+        for error in [SandboxError::Cleanup, SandboxError::CleanupTimeout] {
+            let result = report_delta_error(
+                Mode::Check,
+                &delta,
+                LoadError::Delta {
+                    file_index: 0,
+                    statement: Some(2),
+                    line: 4,
+                    sqlstate: "23505".into(),
+                },
+                Some(error.into()),
+            );
+            assert_eq!(result.findings.len(), 1);
+            assert_eq!(result.findings[0].code, "M001");
+            assert_eq!(
+                result.status(altersift_core::Severity::Error),
+                RunStatus::Incomplete
+            );
+        }
     }
 }

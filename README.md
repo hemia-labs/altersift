@@ -199,8 +199,17 @@ Both databases use UTC and the base commit's `postgres.search_path`.
 List schema names individually, with up to 63 UTF-8 bytes per name.
 `limits.statement_timeout` and `limits.lock_timeout` set the PostgreSQL
 session defaults. Each must fit in 1 to 2,147,483,647 milliseconds.
-The CLI checks `limits.run_timeout` before starting Docker, between files
-and after cleanup. An in-flight operation can still finish after the deadline.
+
+During a comparison, the CLI checks `limits.run_timeout` before starting
+Docker, while waiting for each `psql` session and after cleanup. On SIGINT,
+SIGTERM or expiry, it stops scheduling files and removes the container,
+terminating any active SQL session. An in-flight Docker request, including
+image download or startup, can delay cancellation.
+
+The CLI waits up to 10 seconds for Docker to confirm removal of the
+container and its anonymous volume, even if the run has timed out. A failed
+or unconfirmed cleanup exits with `2` and preserves any confirmed `M001`.
+In that case, check the local Docker engine for leftover resources.
 
 ### Input files
 

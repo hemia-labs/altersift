@@ -126,11 +126,15 @@ const READER: &str = "altersift_reader";
 
 // Always target the container returned by this test's own CLI sandbox.
 fn session(sandbox: &Sandbox, db: &str, role: &str) -> Command {
+    psql(sandbox.container_id(), db, role)
+}
+
+fn psql(id: &str, db: &str, role: &str) -> Command {
     let mut command = Command::new("docker");
     command.args([
         "exec",
         "-i",
-        sandbox.container_id(),
+        id,
         "psql",
         "-XqAtw",
         "-v",
@@ -272,13 +276,7 @@ fn only_the_migrator_can_change_data_and_waits_are_bounded() {
     }
     rejected(&sandbox, "baseline", READER, "SELECT pg_sleep(5)", "57014");
     check_lock_timeout(&sandbox);
-    let id = sandbox.container_id().to_owned();
-    sandbox.finish().unwrap();
-    let remaining = Command::new("docker")
-        .args(["ps", "-aq", "--filter", &format!("id={id}")])
-        .output()
-        .unwrap();
-    assert!(remaining.status.success() && remaining.stdout.is_empty());
+    verify_cleanup(sandbox);
 }
 
 fn check_lock_timeout(sandbox: &Sandbox) {
@@ -373,7 +371,7 @@ fn billing_starts_identical_and_only_the_candidate_advances() {
                        WHERE indexrelid = to_regclass('public.by_name') AND indisvalid";
     assert_eq!(query(sandbox, "baseline", READER, valid_index), "0\n");
     assert_eq!(query(sandbox, "candidate", READER, valid_index), "1\n");
-    loaded.sandbox.finish().unwrap();
+    verify_cleanup(loaded.sandbox);
 }
 
 #[test]
@@ -402,7 +400,7 @@ fn a_failed_file_rolls_back_without_undoing_prior_files_or_running_later_ones() 
     let count = "SELECT count(*) FROM marker";
     assert_eq!(query(&loaded.sandbox, "baseline", READER, count), "0\n");
     assert_eq!(query(&loaded.sandbox, "candidate", READER, count), "2\n");
-    loaded.sandbox.finish().unwrap();
+    verify_cleanup(loaded.sandbox);
 }
 
 #[test]
@@ -559,4 +557,160 @@ fn a_statement_timeout_is_incomplete_not_a_confirmed_sql_regression() {
     let log = compare_delta(&repo, "check", 2);
     assert!(log.contains("SQLSTATE 57014"));
     assert!(!log.contains("M001"));
+}
+
+fn docker(args: &[&str]) -> String {
+    let output = Command::new("docker").args(args).output().unwrap();
+    assert!(output.status.success(), "docker {args:?} failed");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn volume(id: &str) -> String {
+    let name = docker(&[
+        "inspect",
+        "--format",
+        "{{range .Mounts}}{{.Name}}{{end}}",
+        id,
+    ]);
+    assert!(!name.is_empty());
+    name
+}
+
+fn assert_removed(id: &str, volume: &str) {
+    assert!(docker(&["ps", "-aq", "--filter", &format!("id={id}")]).is_empty());
+    assert!(docker(&["volume", "ls", "-q", "--filter", &format!("name={volume}")]).is_empty());
+}
+
+fn verify_cleanup(sandbox: Sandbox) {
+    assert_eq!(
+        query(
+            &sandbox,
+            "baseline",
+            READER,
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()"
+        ),
+        "0\n"
+    );
+    let id = sandbox.container_id().to_owned();
+    let data = volume(&id);
+    sandbox.finish().unwrap();
+    assert_removed(&id, &data);
+}
+
+#[cfg(unix)]
+fn wait_for_sleep(child: &mut std::process::Child, db: &str) -> String {
+    let started = Instant::now();
+    // Identify only our own process's sandbox, even under parallel tests.
+    let label = format!("label=org.altersift.pid={}", child.id());
+    loop {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "comparison exited before the wait"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(45),
+            "no active wait"
+        );
+        let id = docker(&[
+            "ps",
+            "-q",
+            "--no-trunc",
+            "--filter",
+            "label=org.altersift.sandbox=postgres",
+            "--filter",
+            &label,
+        ]);
+        if !id.is_empty()
+            && psql(&id, db, MIGRATOR)
+                .args([
+                    "-c",
+                    "SELECT count(*) FROM pg_stat_activity WHERE usename = current_user
+                          AND datname = current_database() AND wait_event = 'PgSleep'",
+                ])
+                .output()
+                .unwrap()
+                .stdout
+                == b"1\n"
+        {
+            break id;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
+fn signals_and_run_timeout_stop_active_sql_and_remove_its_storage() {
+    for signal in [Some("-INT"), Some("-TERM"), None] {
+        let repo = Repo::billing();
+        let yaml = repo.0.join("altersift.yml");
+        let budget = Duration::from_secs(if signal.is_none() { 20 } else { 120 });
+        let base = fs::read_to_string(&yaml)
+            .unwrap()
+            .replace("statement_timeout: 10s", "statement_timeout: 90s")
+            .replace(
+                "run_timeout: 120s",
+                &format!("run_timeout: {}s", budget.as_secs()),
+            );
+        fs::write(yaml, base).unwrap();
+        let slow = "SELECT pg_sleep(60); SELECT 1/0;";
+        // Exercise both the replay and the delta error paths.
+        let fixture = signal == Some("-TERM");
+        if fixture {
+            fs::write(repo.0.join("db/fixtures/base.sql"), slow).unwrap();
+        }
+        repo.commit("deployed");
+        if !fixture {
+            fs::write(repo.0.join("db/migrations/2_wait.up.sql"), slow).unwrap();
+            repo.commit("candidate");
+        }
+
+        let start = Instant::now();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_altersift"))
+            .current_dir(&repo.0)
+            .args([
+                "check",
+                "--base",
+                if fixture { "HEAD" } else { "HEAD^" },
+                "--head",
+                "HEAD",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let db = if fixture { "baseline" } else { "candidate" };
+        let id = wait_for_sleep(&mut child, db);
+        let data = volume(&id);
+        let (deadline, message) = if let Some(signal) = signal {
+            assert!(
+                Command::new("kill")
+                    .args([signal, &child.id().to_string()])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            (Instant::now(), "PostgreSQL check interrupted")
+        } else {
+            (start + budget, "run timeout exceeded")
+        };
+        let output = child.wait_with_output().unwrap();
+        let end = Instant::now();
+        assert_removed(&id, &data);
+        assert!(
+            end >= deadline && end.duration_since(deadline) < Duration::from_secs(10),
+            "{signal:?}"
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(log.matches(message).count(), 1, "{log}");
+        assert!(
+            !log.contains("M001")
+                && !log.contains("pg_sleep")
+                && !log.contains("SQL checks are pending")
+        );
+    }
 }

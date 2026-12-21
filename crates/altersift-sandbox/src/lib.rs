@@ -6,9 +6,11 @@ mod session;
 pub use script::SqlFile;
 pub use session::{SessionSettings, SettingsError};
 
+use std::{sync::mpsc, thread, time::Duration};
+
 use testcontainers::{
     Container, ContainerRequest, ImageExt,
-    core::{CmdWaitFor, ExecCommand},
+    core::{ExecCommand, SyncExecResult},
     runners::SyncRunner,
 };
 use testcontainers_modules::postgres::Postgres;
@@ -46,6 +48,12 @@ pub enum SandboxError {
         statement: Option<usize>,
         sqlstate: String,
     },
+    #[error("PostgreSQL check interrupted")]
+    Interrupted,
+    #[error("run timeout exceeded")]
+    Timeout,
+    #[error("timed out removing the temporary PostgreSQL container")]
+    CleanupTimeout,
     #[error("cannot remove the temporary PostgreSQL container")]
     Cleanup,
 }
@@ -54,6 +62,7 @@ fn postgres() -> ContainerRequest<Postgres> {
     Postgres::default()
         .with_tag(IMAGE_TAG)
         .with_label("org.altersift.sandbox", "postgres")
+        .with_label("org.altersift.pid", std::process::id().to_string())
         .with_user("postgres")
         .with_cap_drop("ALL")
         .with_security_opt("no-new-privileges")
@@ -104,13 +113,14 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn start(settings: &SessionSettings) -> Result<Self, SandboxError> {
-        Self::start_with_sql(settings, [])
+        Self::start_with_sql(settings, [], || Ok(()))
     }
 
     /// Stage files by ordinal without mounting a checkout or passing SQL in argv.
     pub fn start_with_sql<'a>(
         settings: &SessionSettings,
         files: impl IntoIterator<Item = SqlFile<'a>>,
+        check_run: impl Fn() -> Result<(), SandboxError>,
     ) -> Result<Self, SandboxError> {
         // Only use the local Docker socket. Never send Docker credentials over HTTP.
         if std::env::var_os("DOCKER_HOST")
@@ -120,17 +130,19 @@ impl Sandbox {
         }
         let mut request = postgres();
         for (index, file) in files.into_iter().enumerate() {
+            check_run()?;
             request = request.with_copy_to(format!("/tmp/input-{index}.sql"), file.script());
         }
         let image = request.descriptor();
+        check_run()?;
         let container = request.start().map_err(|_| SandboxError::Start)?;
-        match provision(&container, settings) {
+        match provision(&container, settings, &check_run) {
             Ok(version_num) => Ok(Self {
                 container,
                 info: ServerInfo { image, version_num },
             }),
             Err(error) => {
-                container.rm().map_err(|_| SandboxError::Cleanup)?;
+                remove(container)?;
                 Err(error)
             }
         }
@@ -141,17 +153,20 @@ impl Sandbox {
     }
 
     /// Use a fresh migration login so session changes cannot affect the next file.
-    pub fn apply_file(&self, database: Database, index: usize) -> Result<(), SandboxError> {
+    /// On cancellation, call finish immediately to terminate the active session.
+    pub fn apply_file(
+        &self,
+        database: Database,
+        index: usize,
+        check_run: &impl Fn() -> Result<(), SandboxError>,
+    ) -> Result<(), SandboxError> {
         let path = format!("/tmp/input-{index}.sql");
-        let mut result = self
-            .container
-            .exec(psql(
-                "altersift_migrator",
-                &database.to_string(),
-                "-f",
-                &path,
-            ))
-            .map_err(|_| SandboxError::Execute)?;
+        let mut result = run_psql(
+            &self.container,
+            psql("altersift_migrator", &database.to_string(), "-f", &path),
+            check_run,
+            SandboxError::Execute,
+        )?;
         let stdout = result.stdout_to_vec().map_err(|_| SandboxError::Execute)?;
         if stdout == b"ok\n" {
             return Ok(());
@@ -161,8 +176,55 @@ impl Sandbox {
     }
 
     pub fn finish(self) -> Result<ServerInfo, SandboxError> {
-        self.container.rm().map_err(|_| SandboxError::Cleanup)?;
+        remove(self.container)?;
         Ok(self.info)
+    }
+}
+
+// Docker force-removes the owned container and its anonymous volumes. Give
+// that request its own budget even when the comparison has already expired.
+fn remove(container: Container<Postgres>) -> Result<(), SandboxError> {
+    cleanup(Duration::from_secs(10), move || container.rm().is_ok())
+}
+
+fn cleanup(
+    timeout: Duration,
+    remove: impl FnOnce() -> bool + Send + 'static,
+) -> Result<(), SandboxError> {
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(remove());
+        })
+        .map_err(|_| SandboxError::Cleanup)?;
+    match rx.recv_timeout(timeout) {
+        Ok(true) => Ok(()),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(SandboxError::CleanupTimeout),
+        _ => Err(SandboxError::Cleanup),
+    }
+}
+
+// Start attached, then poll instead of blocking on psql until the entire
+// script exits. Read its diagnostic streams only after the client has exited.
+fn run_psql(
+    container: &Container<Postgres>,
+    command: ExecCommand,
+    check_run: &impl Fn() -> Result<(), SandboxError>,
+    failure: SandboxError,
+) -> Result<SyncExecResult, SandboxError> {
+    check_run()?;
+    let Ok(result) = container.exec(command) else {
+        return Err(failure);
+    };
+    loop {
+        match result.exit_code() {
+            Ok(Some(0)) => return Ok(result),
+            Ok(None) => {
+                check_run()?;
+                thread::sleep(Duration::from_millis(50));
+            }
+            _ => return Err(failure),
+        }
     }
 }
 
@@ -181,22 +243,21 @@ fn psql(user: &str, database: &str, option: &str, value: &str) -> ExecCommand {
         option,
         value,
     ])
-    .with_cmd_ready_condition(CmdWaitFor::exit_code(0))
 }
 
 fn provision(
     container: &Container<Postgres>,
     settings: &SessionSettings,
+    check_run: &impl Fn() -> Result<(), SandboxError>,
 ) -> Result<u32, SandboxError> {
-    let output = container
-        .exec(psql(
-            "postgres",
-            "postgres",
-            "-c",
-            "SHOW server_version_num",
-        ))
-        .and_then(|mut result| result.stdout_to_vec())
-        .map_err(|_| SandboxError::Version)?;
+    let output = run_psql(
+        container,
+        psql("postgres", "postgres", "-c", "SHOW server_version_num"),
+        check_run,
+        SandboxError::Version,
+    )?
+    .stdout_to_vec()
+    .map_err(|_| SandboxError::Version)?;
     let version = parse_version(&output)?;
 
     let setup = psql("postgres", "postgres", "-f", "/tmp/provision.sql").with_env_vars([
@@ -210,7 +271,7 @@ fn provision(
             ),
         ),
     ]);
-    container.exec(setup).map_err(|_| SandboxError::Provision)?;
+    run_psql(container, setup, check_run, SandboxError::Provision)?;
 
     // Role defaults take effect at login. SET ROLE alone would not apply them.
     for database in ["baseline", "candidate"] {
@@ -226,9 +287,8 @@ fn provision(
                        (SELECT setting FROM pg_settings WHERE name = 'lock_timeout'),
                        current_setting('search_path')",
             );
-            let actual = container
-                .exec(command)
-                .and_then(|mut result| result.stdout_to_vec())
+            let actual = run_psql(container, command, check_run, SandboxError::Session)?
+                .stdout_to_vec()
                 .map_err(|_| SandboxError::Session)?;
             let expected = format!(
                 "{database}|{user}|{user}|UTC|{read_only}|{}|{}|{}\n",
@@ -256,6 +316,22 @@ fn parse_version(output: &[u8]) -> Result<u32, SandboxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_reports_failure_or_an_independent_deadline() {
+        assert_eq!(
+            cleanup(Duration::from_secs(1), || false),
+            Err(SandboxError::Cleanup)
+        );
+        let (release, wait) = mpsc::channel();
+        assert_eq!(
+            cleanup(Duration::from_millis(10), move || wait
+                .recv_timeout(Duration::from_secs(5))
+                .is_ok()),
+            Err(SandboxError::CleanupTimeout)
+        );
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn accepts_only_postgres_17() {

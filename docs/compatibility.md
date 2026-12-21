@@ -140,3 +140,11 @@ The pinned image runs each new statement through `psql` with
 `VERBOSITY=sqlstate`. The client emits a separate failure marker for
 the statement or commit. Missing or malformed diagnostics leave coverage
 incomplete. Repeat these tests before updating the image.
+
+The success and rollback tests check `pg_stat_activity` for remaining client
+sessions before removing the sandbox. On Unix the cancellation test waits
+for an active PostgreSQL sleep in the test process's own container. It
+sends SIGINT during a new migration, sends SIGTERM during fixture replay
+and lets the base revision's run timeout expire during a separate migration.
+Each run must exit with `2` before the statement finishes. The test checks
+that both the container ID and its anonymous volume have disappeared.
