@@ -376,6 +376,29 @@ fn billing_starts_identical_and_only_the_candidate_advances() {
 
 #[test]
 #[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
+fn session_changes_apply_equally_in_delta_history_and_fixture() {
+    // The next statement must be parsed after SET LOCAL for the escape to
+    // produce three characters. A single batch parses the literal too soon.
+    let file = br"CREATE TABLE IF NOT EXISTS cells (label text CHECK (length(label) = 3));
+        SET LOCAL standard_conforming_strings = off;
+        INSERT INTO cells VALUES ('a\nb');";
+    let migrations = [file.to_vec()];
+    let count = "SELECT count(*) FROM cells";
+
+    let loaded = load_base(&settings(), &[], b"", &migrations, || Ok(())).unwrap();
+    loaded.apply_delta(|| Ok(())).unwrap();
+    assert_eq!(query(&loaded.sandbox, "candidate", READER, count), "1\n");
+    verify_cleanup(loaded.sandbox);
+
+    let replay = load_base(&settings(), &migrations, file, &[], || Ok(())).unwrap();
+    for db in ["baseline", "candidate"] {
+        assert_eq!(query(&replay.sandbox, db, READER, count), "2\n");
+    }
+    verify_cleanup(replay.sandbox);
+}
+
+#[test]
+#[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
 fn a_failed_file_rolls_back_without_undoing_prior_files_or_running_later_ones() {
     let history = [
         b"CREATE TABLE marker (id integer PRIMARY KEY);".to_vec(),

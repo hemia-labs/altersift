@@ -136,14 +136,13 @@ pub fn load_base(
         if index == fixture_index && transaction != Transaction::PerFile {
             return Err(LoadError::Directive);
         }
-        let statements = if index > fixture_index {
+        if index > fixture_index {
             delta_lines.push(spans.iter().map(|span| span.line).collect());
-            spans.into_iter().map(|span| &bytes[span.bytes]).collect()
-        } else {
-            vec![bytes]
-        };
+        }
+        // A file must keep the same statement boundaries after deployment.
+        // Session settings can change how PostgreSQL parses the next statement.
         files.push(SqlFile {
-            statements,
+            statements: spans.into_iter().map(|span| &bytes[span.bytes]).collect(),
             transaction,
         });
     }

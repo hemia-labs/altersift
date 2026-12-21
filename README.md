@@ -174,8 +174,11 @@ same commit. It then applies the new up migrations from `--head` to
 `candidate` in numeric order. With no new migrations, both databases
 remain at the deployed version.
 
-Each file runs in its own transaction by default. A failure rolls back
-that file and stops the run. For an operation that requires autocommit,
+The migration login sends one statement at a time in a fresh session per
+file. Deployed migrations, the fixture and new migrations follow the same
+execution order within each file. Each file runs in its own transaction by
+default. A failure rolls back that file and stops the run.
+For an operation that requires autocommit,
 put the following directive on the first line of a dedicated migration
 with exactly one SQL statement. Configure your deployment tool to run
 that file in autocommit mode too.
