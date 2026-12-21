@@ -1,4 +1,8 @@
-//! Probe a fresh PostgreSQL server without accepting a database address or user SQL.
+//! Provision a fresh PostgreSQL server without accepting a database address or user SQL.
+
+mod session;
+
+pub use session::{SessionSettings, SettingsError};
 
 use testcontainers::{
     Container, ContainerRequest, ImageExt,
@@ -28,6 +32,10 @@ pub enum SandboxError {
     Version,
     #[error("expected PostgreSQL 17, got server_version_num {0}")]
     UnsupportedVersion(u32),
+    #[error("cannot provision temporary PostgreSQL databases and roles")]
+    Provision,
+    #[error("cannot verify temporary PostgreSQL session settings")]
+    Session,
     #[error("cannot remove the temporary PostgreSQL container")]
     Cleanup,
 }
@@ -37,54 +45,139 @@ fn postgres() -> ContainerRequest<Postgres> {
         .with_tag(IMAGE_TAG)
         .with_label("org.altersift.sandbox", "postgres")
         .with_user("postgres")
-        .with_cmd(["-c", "listen_addresses="])
+        .with_cap_drop("ALL")
+        .with_security_opt("no-new-privileges")
+        .with_cmd(["-c", "listen_addresses=", "-c", "timezone=UTC"])
+        .with_copy_to(
+            "/tmp/provision.sql",
+            include_bytes!("provision.sql").to_vec(),
+        )
+        .with_copy_to(
+            "/tmp/privileges.sql",
+            include_bytes!("privileges.sql").to_vec(),
+        )
         .with_host_config_modifier(|host| {
             host.network_mode = Some("none".into());
             host.publish_all_ports = Some(false);
             host.memory = Some(512 * 1024 * 1024);
+            host.pids_limit = Some(128);
             host.nano_cpus = Some(1_000_000_000);
         })
 }
 
-/// Check the live server after the image's initialization server has stopped.
-pub fn probe() -> Result<ServerInfo, SandboxError> {
-    // Only use the local Docker socket. Never send Docker credentials over HTTP.
-    if std::env::var_os("DOCKER_HOST")
-        .is_some_and(|host| !host.as_encoded_bytes().starts_with(b"unix:///"))
-    {
-        return Err(SandboxError::DockerHost);
-    }
-    let request = postgres();
-    let image = request.descriptor();
-    let container = request.start().map_err(|_| SandboxError::Start)?;
-    let version = server_version(&container);
-    container.rm().map_err(|_| SandboxError::Cleanup)?;
-    Ok(ServerInfo {
-        image,
-        version_num: version?,
-    })
+/// Owns both databases. The bootstrap connection is used only for fixed setup SQL.
+pub struct Sandbox {
+    container: Container<Postgres>,
+    info: ServerInfo,
 }
 
-fn server_version(container: &Container<Postgres>) -> Result<u32, SandboxError> {
-    // Use only the Unix socket inside this container, even if the caller has PG* set.
-    let command = ExecCommand::new([
+impl Sandbox {
+    pub fn start(settings: &SessionSettings) -> Result<Self, SandboxError> {
+        // Only use the local Docker socket. Never send Docker credentials over HTTP.
+        if std::env::var_os("DOCKER_HOST")
+            .is_some_and(|host| !host.as_encoded_bytes().starts_with(b"unix:///"))
+        {
+            return Err(SandboxError::DockerHost);
+        }
+        let request = postgres();
+        let image = request.descriptor();
+        let container = request.start().map_err(|_| SandboxError::Start)?;
+        match provision(&container, settings) {
+            Ok(version_num) => Ok(Self {
+                container,
+                info: ServerInfo { image, version_num },
+            }),
+            Err(error) => {
+                container.rm().map_err(|_| SandboxError::Cleanup)?;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn container_id(&self) -> &str {
+        self.container.id()
+    }
+
+    pub fn finish(self) -> Result<ServerInfo, SandboxError> {
+        self.container.rm().map_err(|_| SandboxError::Cleanup)?;
+        Ok(self.info)
+    }
+}
+
+fn psql(user: &str, database: &str, option: &str, value: &str) -> ExecCommand {
+    ExecCommand::new([
         "psql",
-        "-XAtw",
+        "-XqAtw",
+        "-v",
+        "ON_ERROR_STOP=1",
         "-h",
         "/var/run/postgresql",
         "-U",
-        "postgres",
+        user,
         "-d",
-        "postgres",
-        "-c",
-        "SHOW server_version_num",
+        database,
+        option,
+        value,
     ])
-    .with_cmd_ready_condition(CmdWaitFor::exit_code(0));
+    .with_cmd_ready_condition(CmdWaitFor::exit_code(0))
+}
+
+fn provision(
+    container: &Container<Postgres>,
+    settings: &SessionSettings,
+) -> Result<u32, SandboxError> {
     let output = container
-        .exec(command)
+        .exec(psql(
+            "postgres",
+            "postgres",
+            "-c",
+            "SHOW server_version_num",
+        ))
         .and_then(|mut result| result.stdout_to_vec())
         .map_err(|_| SandboxError::Version)?;
-    parse_version(&output)
+    let version = parse_version(&output)?;
+
+    let setup = psql("postgres", "postgres", "-f", "/tmp/provision.sql").with_env_vars([
+        ("ALTERSIFT_SEARCH_PATH", settings.path.clone()),
+        // Only validated integer milliseconds enter the startup options.
+        (
+            "PGOPTIONS",
+            format!(
+                "-c search_path=pg_catalog -c statement_timeout={} -c lock_timeout={}",
+                settings.statement_ms, settings.lock_ms
+            ),
+        ),
+    ]);
+    container.exec(setup).map_err(|_| SandboxError::Provision)?;
+
+    // Role defaults take effect at login. SET ROLE alone would not apply them.
+    for database in ["baseline", "candidate"] {
+        for (user, read_only) in [("altersift_migrator", "off"), ("altersift_reader", "on")] {
+            let command = psql(
+                user,
+                database,
+                "-c",
+                "
+                SELECT current_database(), session_user, current_user,
+                       current_setting('TimeZone'), current_setting('transaction_read_only'),
+                       (SELECT setting FROM pg_settings WHERE name = 'statement_timeout'),
+                       (SELECT setting FROM pg_settings WHERE name = 'lock_timeout'),
+                       current_setting('search_path')",
+            );
+            let actual = container
+                .exec(command)
+                .and_then(|mut result| result.stdout_to_vec())
+                .map_err(|_| SandboxError::Session)?;
+            let expected = format!(
+                "{database}|{user}|{user}|UTC|{read_only}|{}|{}|{}\n",
+                settings.statement_ms, settings.lock_ms, settings.path
+            );
+            if actual != expected.as_bytes() {
+                return Err(SandboxError::Session);
+            }
+        }
+    }
+    Ok(version)
 }
 
 fn parse_version(output: &[u8]) -> Result<u32, SandboxError> {

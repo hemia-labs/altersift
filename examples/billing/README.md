@@ -73,8 +73,11 @@ The reporting query stays unchanged. The deployed billing query still reads
 
 The CLI prints the migration counts and version numbers on stderr. Each run
 starts a temporary PostgreSQL 17 server, checks its version and reports the
-[image digest](../../docs/compatibility.md#postgresql-17). The server is
-removed after the probe. The billing SQL is not executed yet.
+[image digest](../../docs/compatibility.md#postgresql-17). In both empty
+databases, the CLI verifies migration and read-only logins with UTC,
+the `public` search path, a 10-second statement timeout and a 2-second
+lock timeout. It removes the server after the probe. The billing SQL
+is not executed yet.
 All three comparisons return `2` while SQL checks are pending. An empty
 migration list still requires checking the changed query against the existing
 schema.

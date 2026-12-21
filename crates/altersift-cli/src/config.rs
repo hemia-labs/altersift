@@ -4,14 +4,25 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use altersift_core::Severity;
+use altersift_sandbox::SessionSettings;
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Error, MergeKeyPolicy};
 
 pub const MAX_BYTES: usize = 1024 * 1024;
 
+pub struct Config {
+    pub session: SessionSettings,
+    pub run_timeout: Duration,
+    migrations: Migrations,
+    fixtures: Fixtures,
+    contracts: Contracts,
+    checks: Vec<Check>,
+    policy: Policy,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+struct RawConfig {
     version: Scalar,
     postgres: Postgres,
     migrations: Migrations,
@@ -107,8 +118,33 @@ pub fn parse(text: &str) -> io::Result<Config> {
         strict_booleans: true,
         budget: serde_saphyr::budget! { max_aliases: 0, max_depth: 32 },
     };
-    let config: Config = serde_saphyr::from_str_with_options(text, options).map_err(yaml_error)?;
-    config.validate()?;
+    let raw: RawConfig = serde_saphyr::from_str_with_options(text, options).map_err(yaml_error)?;
+    if raw.version != Scalar::Integer(1) {
+        return Err(invalid("version must be 1"));
+    }
+    if raw.postgres.major != Scalar::Integer(17) {
+        return Err(invalid("postgres.major must be 17"));
+    }
+    if raw.migrations.transaction != "per_file" {
+        return Err(invalid("migrations.transaction must be per_file"));
+    }
+    let config = Config {
+        session: SessionSettings::new(
+            &raw.postgres.search_path,
+            timeout("statement_timeout", &raw.limits.statement_timeout)?,
+            timeout("lock_timeout", &raw.limits.lock_timeout)?,
+        )
+        .map_err(|error| invalid(error.to_string()))?,
+        run_timeout: timeout("run_timeout", &raw.limits.run_timeout)?,
+        migrations: raw.migrations,
+        fixtures: raw.fixtures,
+        contracts: raw.contracts,
+        checks: raw.checks,
+        policy: raw.policy,
+    };
+    config.validate_paths()?;
+    config.validate_checks()?;
+    config.policy.validate()?;
     Ok(config)
 }
 
@@ -137,31 +173,6 @@ fn yaml_error(error: Error) -> io::Error {
 }
 
 impl Config {
-    fn validate(&self) -> io::Result<()> {
-        if self.version != Scalar::Integer(1) {
-            return Err(invalid("version must be 1"));
-        }
-        if self.postgres.major != Scalar::Integer(17) {
-            return Err(invalid("postgres.major must be 17"));
-        }
-        if self.postgres.search_path.is_empty()
-            || self
-                .postgres
-                .search_path
-                .iter()
-                .any(|s| s.trim().is_empty())
-        {
-            return Err(invalid("postgres.search_path needs nonempty schema names"));
-        }
-        if self.migrations.transaction != "per_file" {
-            return Err(invalid("migrations.transaction must be per_file"));
-        }
-        self.validate_paths()?;
-        self.validate_checks()?;
-        self.policy.validate()?;
-        self.limits.validate()
-    }
-
     fn validate_paths(&self) -> io::Result<()> {
         let mut services = HashSet::new();
         for service in &self.contracts.required_services {
@@ -290,21 +301,12 @@ impl Policy {
     }
 }
 
-impl Limits {
-    fn validate(&self) -> io::Result<()> {
-        for (field, value) in [
-            ("run_timeout", &self.run_timeout),
-            ("statement_timeout", &self.statement_timeout),
-            ("lock_timeout", &self.lock_timeout),
-        ] {
-            if timeout(value).is_none() {
-                return Err(invalid(format!(
-                    "limits.{field} needs a positive integer followed by ms, s, m or h"
-                )));
-            }
-        }
-        Ok(())
-    }
+fn timeout(field: &str, value: &str) -> io::Result<Duration> {
+    parse_timeout(value).ok_or_else(|| {
+        invalid(format!(
+            "limits.{field} needs a positive integer followed by ms, s, m or h"
+        ))
+    })
 }
 
 fn relative_path(value: &str) -> bool {
@@ -317,7 +319,7 @@ fn relative_path(value: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
 }
 
-fn timeout(value: &str) -> Option<Duration> {
+fn parse_timeout(value: &str) -> Option<Duration> {
     let (digits, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit())?);
     let factor = match unit {
         "ms" => 1,

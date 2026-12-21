@@ -504,6 +504,28 @@ fn history_distinguishes_insertions_and_duplicates_from_a_valid_suffix() {
 }
 
 #[test]
+fn an_expired_base_deadline_preserves_history_findings_without_starting_docker() {
+    let repo = Repo::billing();
+    let yaml = repo.0.join("altersift.yml");
+    let original = fs::read_to_string(&yaml).unwrap();
+    fs::write(&yaml, original.replace("120s", "1ms")).unwrap();
+    repo.commit("short run limit");
+    fs::write(&yaml, original).unwrap();
+    fs::write(
+        repo.0.join("db/migrations/0001_invoices.up.sql"),
+        "private_value",
+    )
+    .unwrap();
+    repo.commit("change deployed migration and raise the limit");
+
+    for mode in ["diff", "check"] {
+        let log = compare(&repo, &[mode, "--base", "HEAD~1", "--head", "HEAD"]);
+        assert!(log.contains("H001") && log.contains("run timeout exceeded"));
+        assert!(!log.contains(NO_DOCKER) && !log.contains("private_value"));
+    }
+}
+
+#[test]
 fn history_findings_survive_incomplete_contract_coverage() {
     let repo = Repo::billing();
     fs::remove_dir_all(repo.0.join("db/queries/reporting")).unwrap();

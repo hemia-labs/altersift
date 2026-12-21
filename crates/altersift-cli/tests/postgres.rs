@@ -1,14 +1,35 @@
 mod support;
 
 use std::fs;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use altersift_sandbox::{Sandbox, SessionSettings};
 use support::Repo;
 
 #[test]
 #[ignore = "requires Docker and the pinned PostgreSQL image"]
 fn comparisons_verify_the_live_server_in_their_own_container() {
     let repo = Repo::billing();
+    let yaml = repo.0.join("altersift.yml");
+    let base = fs::read_to_string(&yaml)
+        .unwrap()
+        .replace(
+            "[public]",
+            r#"['private_value, "quoted"; it''s a name', public]"#,
+        )
+        .replace("10s", "1250ms")
+        .replace("2s", "350ms");
+    fs::write(&yaml, &base).unwrap();
     repo.commit("deployed");
+    fs::write(
+        &yaml,
+        base.replace("120s", "1ms")
+            .replace("1250ms", "1h")
+            .replace("350ms", "1m")
+            .replace("public", "other"),
+    )
+    .unwrap();
     fs::write(
         repo.0.join("db/migrations/0002_new.up.sql"),
         "CREATE TABLE synthetic (id integer);",
@@ -33,8 +54,219 @@ fn comparisons_verify_the_live_server_in_their_own_container() {
             "PostgreSQL 17.12 (server_version_num 170012), image: ",
             "postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8"
         )), "{log}");
+        assert!(
+            log.contains("Verified migration and read-only sessions in baseline and candidate.")
+        );
         assert!(log.contains("SQL checks are pending"));
+        assert!(!log.contains("private_value"));
         assert!(!log.contains("invalid-external-target") && !log.contains("CREATE TABLE"));
     }
+    let expired = Command::new(env!("CARGO_BIN_EXE_altersift"))
+        .current_dir(&repo.0)
+        .args(["diff", "--base", "HEAD", "--head", "HEAD"])
+        .env("DOCKER_HOST", "unix:///missing-altersift-test/docker.sock")
+        .output()
+        .unwrap();
+    assert_eq!(expired.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&expired.stderr).contains("run timeout exceeded"));
     assert!(repo.git(&["status", "--porcelain"]).is_empty());
+}
+
+const MIGRATOR: &str = "altersift_migrator";
+const READER: &str = "altersift_reader";
+
+// Always target the container returned by this test's own CLI sandbox.
+fn session(sandbox: &Sandbox, db: &str, role: &str) -> Command {
+    let mut command = Command::new("docker");
+    command.args([
+        "exec",
+        "-i",
+        sandbox.container_id(),
+        "psql",
+        "-XqAtw",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-v",
+        "VERBOSITY=verbose",
+        "-h",
+        "/var/run/postgresql",
+        "-U",
+        role,
+        "-d",
+        db,
+    ]);
+    command
+}
+
+fn query(sandbox: &Sandbox, db: &str, role: &str, sql: &str) -> String {
+    let result = session(sandbox, db, role)
+        .args(["-c", sql])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "unexpected failure for {role} in {db}"
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn rejected(sandbox: &Sandbox, db: &str, role: &str, sql: &str, state: &str) {
+    let result = session(sandbox, db, role)
+        .args(["-c", sql])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains(&format!("{state}:")),
+        "expected SQLSTATE {state} for {role} in {db}"
+    );
+}
+
+#[test]
+#[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
+fn only_the_migrator_can_change_data_and_waits_are_bounded() {
+    let settings = SessionSettings::new(
+        &["Billing, \"EU\"".into(), "public".into()],
+        Duration::from_millis(750),
+        Duration::from_millis(100),
+    )
+    .unwrap();
+    let sandbox = Sandbox::start(&settings).unwrap();
+    let inspect = Command::new("docker")
+        .args([
+            "inspect",
+            "--format",
+            concat!(
+                "{{.HostConfig.NetworkMode}} {{.HostConfig.PublishAllPorts}} ",
+                "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}} ",
+                "{{.HostConfig.Privileged}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} ",
+                "{{.Config.User}} {{range .Mounts}}{{.Type}}:{{.Destination}}{{end}}"
+            ),
+            sandbox.container_id(),
+        ])
+        .output()
+        .unwrap();
+    assert!(inspect.status.success());
+    assert_eq!(
+        inspect.stdout,
+        b"none false 536870912 1000000000 128 false [ALL] [no-new-privileges] postgres volume:/var/lib/postgresql/data\n"
+    );
+
+    for db in ["baseline", "candidate"] {
+        for role in [MIGRATOR, READER] {
+            assert_eq!(
+                query(
+                    &sandbox,
+                    db,
+                    role,
+                    "
+                SELECT current_user = session_user, rolsuper, rolcreatedb, rolcreaterole,
+                       rolreplication, rolbypassrls, current_setting('TimeZone'),
+                       current_setting('statement_timeout'), current_setting('lock_timeout')
+                FROM pg_roles WHERE rolname = current_user"
+                ),
+                "t|f|f|f|f|f|UTC|750ms|100ms\n"
+            );
+            rejected(&sandbox, db, role, "SET ROLE postgres", "42501");
+            assert!(
+                !session(&sandbox, "postgres", role)
+                    .args(["-c", "SELECT 1"])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        query(
+            &sandbox,
+            db,
+            MIGRATOR,
+            r#"
+            CREATE SCHEMA "Billing, ""EU""";
+            CREATE TABLE invoices (id integer);
+            INSERT INTO invoices VALUES (1);
+            ALTER TABLE invoices ADD COLUMN paid boolean"#,
+        );
+        assert_eq!(
+            query(
+                &sandbox,
+                db,
+                READER,
+                "SELECT current_schema, current_setting('transaction_read_only'), count(*) FROM invoices"
+            ),
+            "Billing, \"EU\"|on|1\n"
+        );
+        rejected(&sandbox, db, MIGRATOR, "CREATE ROLE extra", "42501");
+        rejected(&sandbox, db, READER, "SET ROLE altersift_migrator", "42501");
+        rejected(
+            &sandbox,
+            db,
+            READER,
+            "INSERT INTO invoices VALUES (2)",
+            "25006",
+        );
+        // The ACL must still prevent changes if the session default is overridden.
+        for action in [
+            "DELETE FROM invoices",
+            "CREATE SCHEMA extra",
+            "CREATE TABLE extra(id int)",
+            "CREATE TEMP TABLE extra(id int)",
+        ] {
+            rejected(
+                &sandbox,
+                db,
+                READER,
+                &format!("BEGIN READ WRITE; {action}"),
+                "42501",
+            );
+        }
+    }
+    rejected(&sandbox, "baseline", READER, "SELECT pg_sleep(5)", "57014");
+    check_lock_timeout(&sandbox);
+    let id = sandbox.container_id().to_owned();
+    sandbox.finish().unwrap();
+    let remaining = Command::new("docker")
+        .args(["ps", "-aq", "--filter", &format!("id={id}")])
+        .output()
+        .unwrap();
+    assert!(remaining.status.success() && remaining.stdout.is_empty());
+}
+
+fn check_lock_timeout(sandbox: &Sandbox) {
+    // Keep the transaction open on stdin until the reader has attempted to read.
+    let mut holder = session(sandbox, "candidate", MIGRATOR)
+        .args([
+            "-c",
+            "BEGIN; LOCK TABLE invoices IN ACCESS EXCLUSIVE MODE",
+            "-f",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while query(
+        sandbox,
+        "candidate",
+        READER,
+        "
+        SELECT EXISTS (SELECT FROM pg_locks WHERE relation = 'invoices'::regclass
+                       AND mode = 'AccessExclusiveLock' AND granted)",
+    ) != "t\n"
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "lock not acquired"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    rejected(
+        sandbox,
+        "candidate",
+        READER,
+        "SELECT count(*) FROM invoices",
+        "55P03",
+    );
+    assert!(holder.wait().unwrap().success());
 }

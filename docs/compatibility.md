@@ -87,16 +87,33 @@ as incomplete coverage.
 
 ### Live server check
 
-On an isolated machine with Docker, run the opt-in integration test.
+On an isolated machine with the Docker CLI and Testcontainers using the
+same local engine, run the opt-in integration tests.
 
 ```sh
 cargo test --locked -p altersift-cli --test postgres -- --ignored
 ```
 
-The test runs `diff` and `check` against two temporary commits. For each
+The first test runs `diff` and `check` against two temporary commits. For each
 command, Testcontainers waits for the server to start. The CLI runs
 `SHOW server_version_num` via the image's own `psql` on the container's
 Unix socket. The expected value is `170012`. The reported digest identifies
 the multi-platform index used to create the container. The container has
 no external network, published ports or host mounts. Each command still
 exits with `2` until migration and query checks are available.
+
+The second test inspects the container and exercises logins on both
+`baseline` and `candidate`. The container runs as the `postgres` OS user
+with one CPU, 512 MiB of memory and a limit of 128 processes. It drops
+all Linux capabilities and disallows privilege escalation.
+
+| PostgreSQL login | Scope |
+| --- | --- |
+| `postgres` | Runs the bundled provisioning scripts and owns both databases. |
+| `altersift_migrator` | Creates schemas, tables and data. Cannot create roles or databases. |
+| `altersift_reader` | Reads tables created by the migrator. Defaults to read-only transactions and lacks write and temporary table privileges. |
+
+The test creates synthetic objects with the migration login. It verifies
+that switching to a read-write transaction still leaves the reader unable
+to modify them. A slow statement and a blocked read exercise the two
+PostgreSQL timeouts independently.

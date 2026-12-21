@@ -70,6 +70,7 @@ New up migrations: 1
 New migration version: 2
 Query contracts: --base 2 --head 2
 PostgreSQL 17.12 (server_version_num 170012), image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+Verified migration and read-only sessions in baseline and candidate.
 error: 'altersift check' is not implemented in full. SQL checks are pending.
 ```
 
@@ -159,11 +160,19 @@ They leave the branch, index and working tree unchanged. If a commit is missing
 from a shallow clone, fetch the required history before retrying.
 
 After history and input checks pass, each comparison starts a fresh PostgreSQL
-17 container through a local Docker Unix socket. AlterSift reads the live
-server version inside the container, removes the container and prints the
+17 container through a local Docker Unix socket. AlterSift creates two empty
+databases, `baseline` and `candidate`, and verifies separate migration and
+read-only sessions in each. It removes the container and prints the server
 version and image digest to stderr. It accepts no database URL and executes
 no project SQL yet. If Docker or the pinned image is unavailable, the command
 exits with `2`. Use only `lint` for untrusted changes.
+
+Both databases use UTC and the base commit's `postgres.search_path`.
+List schema names individually, with up to 63 UTF-8 bytes per name.
+`limits.statement_timeout` and `limits.lock_timeout` set the PostgreSQL
+session defaults. Each must fit in 1 to 2,147,483,647 milliseconds.
+The CLI checks `limits.run_timeout` before starting Docker and after cleanup.
+An in-flight Docker operation can still finish after the deadline.
 
 ### Input files
 
