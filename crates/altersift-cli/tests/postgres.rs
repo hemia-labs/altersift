@@ -376,6 +376,31 @@ fn billing_starts_identical_and_only_the_candidate_advances() {
 
 #[test]
 #[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
+fn only_migration_sessions_can_use_temporary_tables() {
+    let file = b"CREATE TEMP TABLE staging (id integer) ON COMMIT DROP;
+        INSERT INTO staging VALUES (1);
+        INSERT INTO marker SELECT id FROM staging;";
+    let history = [b"CREATE TABLE marker (id integer);".to_vec(), file.to_vec()];
+    let loaded = load_base(&settings(), &history, b"", &[file.to_vec()], || Ok(())).unwrap();
+    loaded.apply_delta(|| Ok(())).unwrap();
+    for (db, rows) in [("baseline", "1\n"), ("candidate", "2\n")] {
+        assert_eq!(
+            query(&loaded.sandbox, db, READER, "SELECT count(*) FROM marker"),
+            rows
+        );
+        rejected(
+            &loaded.sandbox,
+            db,
+            READER,
+            "BEGIN READ WRITE; CREATE TEMP TABLE staging (id integer)",
+            "42501",
+        );
+    }
+    verify_cleanup(loaded.sandbox);
+}
+
+#[test]
+#[ignore = "requires the Docker CLI and the pinned PostgreSQL image"]
 fn session_changes_apply_equally_in_delta_history_and_fixture() {
     // The next statement must be parsed after SET LOCAL for the escape to
     // produce three characters. A single batch parses the literal too soon.

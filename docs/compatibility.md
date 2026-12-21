@@ -115,7 +115,7 @@ all Linux capabilities and disallows privilege escalation.
 | PostgreSQL login | Scope |
 | --- | --- |
 | `postgres` | Runs the bundled provisioning scripts and owns both databases. |
-| `altersift_migrator` | Creates schemas, tables and data. Cannot create roles or databases. |
+| `altersift_migrator` | Creates schemas, permanent and temporary tables, and data. Cannot create roles or databases. |
 | `altersift_reader` | Reads tables created by the migrator. Defaults to read-only transactions and lacks write and temporary table privileges. |
 
 The test creates synthetic objects with the migration login. It verifies

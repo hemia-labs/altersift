@@ -22,7 +22,7 @@ REVOKE ALL ON DATABASE postgres, template1, template0 FROM PUBLIC;
 CREATE DATABASE baseline;
 CREATE DATABASE candidate;
 REVOKE ALL ON DATABASE baseline, candidate FROM PUBLIC;
-GRANT CONNECT, CREATE ON DATABASE baseline, candidate TO altersift_migrator;
+GRANT CONNECT, CREATE, TEMPORARY ON DATABASE baseline, candidate TO altersift_migrator;
 GRANT CONNECT ON DATABASE baseline, candidate TO altersift_reader;
 
 \connect baseline postgres
