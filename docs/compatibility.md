@@ -94,8 +94,13 @@ and cancellation between file transfers. It does not require Docker.
 
 The separate PostgreSQL job in [CI](../.github/workflows/ci.yml) runs on
 Ubuntu for pushes to `main`, manual branch runs and same-repository pull
-requests from human owners, members and collaborators in `hemia-labs/altersift`.
-It checks for leftover containers and volumes even after a test failure.
+requests from human authors with write access to `hemia-labs/altersift`.
+For pull requests, a separate job checks the author's effective repository
+permission through the GitHub API before checking out any code for Docker.
+The public author association can hide organization membership. If the
+permission lookup fails, the access check fails and Docker stays disabled.
+The PostgreSQL job checks for leftover containers and volumes even after
+a test failure.
 Fork pull requests do not run Docker. Dispatch a branch run only after
 reviewing and trusting the revision.
 

@@ -44,18 +44,50 @@ jobs:
       - name: Check workspace with pinned Rust and test with Rust 1.88.0
         run: ./scripts/ci.sh
 
-  postgres:
-    name: PostgreSQL 17 integration
-    # Execute only synthetic SQL on a disposable runner for trusted revisions.
+  postgres_access:
+    name: Check PostgreSQL PR access
     if: >-
       github.repository == 'hemia-labs/altersift' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.type == 'User'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      allowed: ${{ steps.author.outputs.allowed }}
+    steps:
+      # Association can vary with membership visibility. Check access without checking out the PR.
+      - name: Check the PR author's repository permission
+        id: author
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+        shell: bash
+        run: |
+          echo "PR author association: $ASSOCIATION"
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq '.permission')
+          case "$permission" in
+            admin|write) allowed=true ;;
+            read|none) allowed=false ;;
+            *) echo "::error::Could not determine the PR author's permission"; exit 1 ;;
+          esac
+          echo "PR author has write access: $allowed"
+          echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+
+  postgres:
+    name: PostgreSQL 17 integration
+    needs: postgres_access
+    # The access check is skipped for pushes and manual runs.
+    if: >-
+      !cancelled() && github.repository == 'hemia-labs/altersift' &&
       (
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
         (github.event_name == 'pull_request' &&
-         github.event.pull_request.head.repo.full_name == github.repository &&
-         github.event.pull_request.user.type == 'User' &&
-         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
+         needs.postgres_access.result == 'success' &&
+         needs.postgres_access.outputs.allowed == 'true')
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 20
