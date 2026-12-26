@@ -38,7 +38,7 @@ name = "altersift-parser"
 version = "0.1.0-dev"
 dependencies = [
  "pg_query",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
